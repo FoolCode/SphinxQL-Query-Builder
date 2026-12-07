@@ -158,6 +158,30 @@ class MultiResultSetTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(2, $array);
     }
 
+    public function testCurrentIsIdempotent(): void
+    {
+        $this->refill();
+
+        $res = self::$conn->multiQuery(array('SELECT COUNT(*) FROM rt', 'SHOW META'));
+
+        $res->rewind();
+        $first = $res->current();
+        $this->assertInstanceOf(ResultSetInterface::class, $first);
+        // v4.0.0 threw "Typed property ...::$rowSet must not be accessed before initialization" here.
+        $this->assertSame($first, $res->current());
+        $this->assertSame(0, $res->key());
+
+        $res->next();
+        $second = $res->current();
+        $this->assertInstanceOf(ResultSetInterface::class, $second);
+        $this->assertNotSame($first, $second);
+        $this->assertSame($second, $res->current());
+        $this->assertSame(1, $res->key());
+
+        $res->next();
+        $this->assertFalse($res->valid());
+    }
+
     public function testIteratorStored()
     {
         $this->refill();

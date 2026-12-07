@@ -1,3 +1,9 @@
+#### 4.0.1
+* Fixed `MATCH()` combined with `orWhere()`/`orWhereOpen()`: the WHERE clause is now grouped as `MATCH(...) AND ( ... OR ... )`, so OR conditions no longer escape the full-text filter in SELECT, UPDATE and DELETE
+* Fixed `ResultSet::current()` and `MultiResultSet::current()` throwing a typed-property error when called twice before `next()`
+* Fixed `Helper::callKeywords()` rejecting boolean `$hits` (`true`/`false` compile to `1`/`0` again, as in 3.x)
+* Fixed Manticore being detected as `UNKNOWN` (which made `callQSuggest()`/`callAutocomplete()` always throw): detection now recognises Manticore's version format and falls back to `SHOW STATUS LIKE 'version'` on Manticore 3.x-5.x
+
 #### 4.0.0
 * Dropped support for PHP 8.1 and lower (minimum PHP is now 8.2)
 * Updated CI PHP matrix to 8.2 and 8.3

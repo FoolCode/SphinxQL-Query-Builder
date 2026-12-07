@@ -49,6 +49,77 @@ class HelperCapabilityProbeTest extends \PHPUnit\Framework\TestCase
         $this->assertFalse($helper->supports('call_qsuggest'));
         $this->assertFalse($helper->supports('call_autocomplete'));
     }
+
+    /**
+     * @return array<string,array{string,string}>
+     */
+    public static function versionStringProvider(): array
+    {
+        // The Manticore strings were captured from real servers (SELECT VERSION() on 6.x+,
+        // SHOW STATUS LIKE 'version' on 3.x-5.x). The Sphinx strings are format fixtures.
+        return array(
+            'manticore 32.1.3' => array(
+                '32.1.3 9d4cd4df2@26112010 (columnar 14.5.8 12f86b4@26111616) (secondary 14.5.8 12f86b4@26111616)'
+                .' (knn 14.5.8 12f86b4@26111616) (embeddings 1.1.1 12f86b4@26111616)',
+                'MANTICORE',
+            ),
+            'manticore 6.3.6 without columnar' => array('6.3.6 593045790@24080214', 'MANTICORE'),
+            'manticore 3.6.0' => array('3.6.0 96d61d8bf@210504 release', 'MANTICORE'),
+            'manticore 5.0.2' => array('5.0.2 348514c86@220530 dev', 'MANTICORE'),
+            'explicit manticore' => array('6.3.0 Manticore', 'MANTICORE'),
+            'sphinx 3' => array('3.9.1', 'SPHINX3'),
+            'sphinx 2' => array('2.3.2-id64-beta (4409612)', 'SPHINX2'),
+            'unknown' => array('unknown', 'UNKNOWN'),
+        );
+    }
+
+    /**
+     * @dataProvider versionStringProvider
+     */
+    public function testEngineDetectionFromVersionString(string $version, string $expectedEngine): void
+    {
+        $connection = new HelperProbeConnection(array(
+            'SELECT VERSION()' => array(array('VERSION()' => $version)),
+            'SHOW VERSION' => new \RuntimeException('buddy unavailable'),
+        ));
+
+        $this->assertSame($expectedEngine, (new Helper($connection))->getCapabilities()->getEngine());
+    }
+
+    public function testVersionFallsBackToShowStatusWhenVersionFunctionIsMissing(): void
+    {
+        // Manticore 3.x-5.x reject SELECT VERSION() but expose the `version` status counter.
+        $connection = new HelperProbeConnection(array(
+            'SELECT VERSION()' => new \RuntimeException("syntax error, unexpected '('"),
+            "SHOW STATUS LIKE 'version'" => array(array('Counter' => 'version', 'Value' => '5.0.2 348514c86@220530 dev')),
+            'SHOW VERSION' => new \RuntimeException('syntax error'),
+        ));
+
+        $caps = (new Helper($connection))->getCapabilities();
+
+        $this->assertSame('MANTICORE', $caps->getEngine());
+        $this->assertSame('5.0.2 348514c86@220530 dev', $caps->getVersion());
+    }
+
+    public function testQSuggestAndAutocompleteAreSupportedOnManticoreWithBuddy(): void
+    {
+        // v4.0.0 reported engine=UNKNOWN for this string, so these features were always rejected.
+        $connection = new HelperProbeConnection(array(
+            'SELECT VERSION()' => array(array('VERSION()' => '32.1.3 9d4cd4df2@26112010 (columnar 14.5.8 12f86b4@26111616)')),
+            'SHOW VERSION' => array(
+                array('Component' => 'Daemon', 'Version' => '32.1.3 9d4cd4df2@26112010'),
+                array('Component' => 'Buddy', 'Version' => 'buddy v4.4.11+26111914-73139908'),
+            ),
+        ));
+
+        $helper = new Helper($connection);
+
+        $this->assertTrue($helper->getCapabilities()->isManticore());
+        $this->assertTrue($helper->supports('buddy'));
+        $this->assertTrue($helper->supports('call_qsuggest'));
+        $this->assertTrue($helper->supports('call_autocomplete'));
+        $this->assertSame("CALL QSUGGEST('teh', 'rt')", $helper->callQSuggest('teh', 'rt')->compile()->getCompiled());
+    }
 }
 
 class HelperProbeConnection implements ConnectionInterface

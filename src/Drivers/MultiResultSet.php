@@ -154,10 +154,7 @@ class MultiResultSet implements MultiResultSetInterface
      */
     public function current(): mixed
     {
-        $rowSet = $this->rowSet;
-        unset($this->rowSet);
-
-        return $rowSet;
+        return $this->rowSet;
     }
 
     /**

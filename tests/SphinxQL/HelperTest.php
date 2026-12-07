@@ -496,6 +496,24 @@ class HelperTest extends \PHPUnit\Framework\TestCase
         $this->createHelper()->callKeywords('test case', 'rt', 2);
     }
 
+    public function testCallKeywordsAcceptsBooleanHits(): void
+    {
+        $this->assertSame(
+            "CALL KEYWORDS('test case', 'rt', 1)",
+            $this->createHelper()->callKeywords('test case', 'rt', true)->compile()->getCompiled()
+        );
+        $this->assertSame(
+            "CALL KEYWORDS('test case', 'rt', 0)",
+            $this->createHelper()->callKeywords('test case', 'rt', false)->compile()->getCompiled()
+        );
+
+        $keywords = $this->createHelper()->callKeywords('test case', 'rt', true)->execute()->getStored();
+        $this->assertIsArray($keywords);
+        $this->assertCount(2, $keywords);
+        $this->assertArrayHasKey('docs', $keywords[0]);
+        $this->assertArrayHasKey('hits', $keywords[0]);
+    }
+
     public function testCreateFunctionValidation()
     {
         $this->expectException(Foolz\SphinxQL\Exception\SphinxQLException::class);

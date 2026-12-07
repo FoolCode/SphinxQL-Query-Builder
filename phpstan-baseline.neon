@@ -2372,7 +2372,7 @@ parameters:
 
 		-
 			message: "#^Parameter \\#1 \\$array of method Foolz\\\\SphinxQL\\\\SphinxQL\\:\\:from\\(\\) expects array\\|null, string given\\.$#"
-			count: 83
+			count: 86
 			path: tests/SphinxQL/SphinxQLTest.php
 
 		-
@@ -2402,7 +2402,7 @@ parameters:
 
 		-
 			message: "#^Parameter \\#2 \\$haystack of method PHPUnit\\\\Framework\\\\Assert\\:\\:assertCount\\(\\) expects Countable\\|iterable, array\\|int given\\.$#"
-			count: 28
+			count: 30
 			path: tests/SphinxQL/SphinxQLTest.php
 
 		-

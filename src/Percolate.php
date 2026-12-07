@@ -118,6 +118,11 @@ class Percolate
     const OPTION_QUERY = 'as query';
 
     /**
+     * Characters allowed in a stored query filter (see filter())
+     */
+    private const FILTER_PATTERN = '/^[A-Za-z0-9_\s.,()\[\]\'=!<>+\-*\/]+$/D';
+
+    /**
      * @param ConnectionInterface $connection
      */
     public function __construct(ConnectionInterface $connection)
@@ -250,6 +255,12 @@ class Percolate
     /**
      * Add filter for insert query
      *
+     * The filter is an attribute expression in WHERE syntax, without MATCH(),
+     * for example `price>3 AND gid!=1`. It is validated against a character
+     * allowlist rather than modified, so comparison operators such as `!=`,
+     * `<` and `<=` are kept as written. The value is escaped as an SQL string
+     * literal when the INSERT is compiled.
+     *
      * @param string $filter
      * @return $this
      *
@@ -260,7 +271,13 @@ class Percolate
         if (!is_string($filter) || trim($filter) === '') {
             throw new SphinxQLException('Filter can\'t be empty');
         }
-        $this->filters = $this->clearString($filter);
+        if (preg_match(self::FILTER_PATTERN, $filter) !== 1) {
+            throw new SphinxQLException(
+                'Filter contains invalid characters. Allowed are letters, digits, whitespace, '
+                . 'underscore, single quotes and . , ( ) [ ] = ! < > + - * /'
+            );
+        }
+        $this->filters = $filter;
         return $this;
     }
 
@@ -328,9 +345,13 @@ class Percolate
                 ->execute();
         }
 
+        if ($this->index === null) {
+            throw new SphinxQLException('Index can\'t be empty');
+        }
+
         return $this->sphinxQL
-            ->query("CALL PQ ('" .
-                $this->index . "', " . $this->getDocuments() . " " . $this->getOptions() . ")")
+            ->query('CALL PQ (' .
+                $this->quoteString($this->index) . ', ' . $this->getDocuments() . ' ' . $this->getOptions() . ')')
             ->execute();
     }
 
@@ -489,7 +510,7 @@ class Percolate
                 if (!array_key_exists(0, $this->documents)) {
                     if ($this->isAssocArray($this->documents)) {
                         $this->options[self::OPTION_DOCS_JSON] = 1;
-                        return $this->quoteString(json_encode($this->documents));
+                        return $this->quoteString($this->encodeJson($this->documents));
                     }
                     throw new SphinxQLException('Documents array must be associate');
                 }
@@ -516,7 +537,14 @@ class Percolate
 
                         if (is_string($this->documents[0])) {
                             $this->options[self::OPTION_DOCS_JSON] = 0;
-                            return '(' . $this->quoteString(implode('\', \'', $this->documents)) . ')';
+                            $quoted = [];
+                            foreach ($this->documents as $document) {
+                                if (!is_scalar($document)) {
+                                    throw new SphinxQLException('Documents array must contain strings only');
+                                }
+                                $quoted[] = $this->quoteString((string) $document);
+                            }
+                            return '(' . implode(', ', $quoted) . ')';
                         }
 
                         // if doc is array of associate arrays [['foo'=>'bar'], ['foo1'=>'bar1']]
@@ -529,7 +557,7 @@ class Percolate
                         if ($this->isAssocArray($this->documents)) {
                             // Id doc is associate array ['foo'=>'bar']
                             $this->options[self::OPTION_DOCS_JSON] = 1;
-                            return $this->quoteString(json_encode($this->documents));
+                            return $this->quoteString($this->encodeJson($this->documents));
                         }
                     }
                 }
@@ -614,22 +642,42 @@ class Percolate
     {
         $documents = [];
         foreach ($array as $document) {
-            $documents[] = json_encode($document);
+            $documents[] = $this->quoteString($this->encodeJson($document));
         }
 
-        return '(' . $this->quoteString(implode('\', \'', $documents)) . ')';
+        return '(' . implode(', ', $documents) . ')';
     }
 
 
     /**
-     * Adding single quotes to string
+     * Escapes a value through the connection and wraps it in single quotes,
+     * making it a safe SQL string literal
      *
      * @param string $string
      * @return string
+     * @throws Exception\ConnectionException
+     * @throws Exception\DatabaseException
      */
     private function quoteString(string $string): string
     {
-        return '\'' . $string . '\'';
+        return $this->connection->escape($string);
+    }
+
+    /**
+     * JSON-encodes a document
+     *
+     * @param mixed $document
+     * @return string
+     * @throws SphinxQLException
+     */
+    private function encodeJson(mixed $document): string
+    {
+        $json = json_encode($document);
+        if ($json === false) {
+            throw new SphinxQLException('Document can\'t be encoded as JSON: ' . json_last_error_msg());
+        }
+
+        return $json;
     }
 
 

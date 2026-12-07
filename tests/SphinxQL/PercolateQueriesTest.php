@@ -457,8 +457,10 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
             ->execute()
             ->fetchAllAssoc();
         $this->assertCount(1, $matches);
-        // Manticore echoes the stored filter back with a leading space
-        $stored = $matches[0]['Filters'] ?? null;
+        // Manticore 2.x names the column `Filters` and echoes the stored
+        // filter with a leading space; current Manticore names it `filters`.
+        $filtersColumn = array_key_exists('Filters', $matches[0]) ? 'Filters' : 'filters';
+        $stored = $matches[0][$filtersColumn] ?? null;
         $this->assertSame($filter, is_string($stored) ? trim($stored) : $stored);
 
         $misses = (new Percolate(self::connection()))

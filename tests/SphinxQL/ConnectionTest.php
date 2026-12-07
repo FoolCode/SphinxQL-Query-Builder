@@ -223,6 +223,56 @@ class ConnectionTest extends \PHPUnit\Framework\TestCase
         $this->connection->query('SHOW METAL');
     }
 
+    public function testErrorCodeIsTheServerErrorNumber(): void
+    {
+        // Both drivers report the server's error number. PDO used to report the SQLSTATE
+        // instead (42000 here, and 0 for "HY000", the state of a lost connection).
+        try {
+            $this->connection->query('SHOW METAL');
+            $this->fail('Expected a DatabaseException.');
+        } catch (Foolz\SphinxQL\Exception\DatabaseException $exception) {
+            $this->assertSame(1064, $exception->getCode());
+        }
+
+        try {
+            $this->connection->multiQuery(array('SHOW METAL'));
+            $this->fail('Expected a DatabaseException.');
+        } catch (Foolz\SphinxQL\Exception\DatabaseException $exception) {
+            $this->assertSame(1064, $exception->getCode());
+        }
+    }
+
+    public function testMysqliErrorCodeWithErrorReportingOff(): void
+    {
+        if ($GLOBALS['driver'] !== 'Mysqli') {
+            $this->markTestSkipped('Only the MySQLi driver depends on mysqli_report().');
+        }
+
+        $previous = (new \mysqli_driver())->report_mode;
+        mysqli_report(MYSQLI_REPORT_OFF);
+
+        try {
+            $this->connection->query('SHOW METAL');
+            $this->fail('Expected a DatabaseException.');
+        } catch (Foolz\SphinxQL\Exception\DatabaseException $exception) {
+            $this->assertSame(1064, $exception->getCode());
+        } finally {
+            mysqli_report($previous);
+        }
+    }
+
+    public function testCloseIsSafeWithoutAnOpenConnection(): void
+    {
+        $this->connection->close();
+
+        $this->connection->connect();
+        $this->connection->close();
+        $this->connection->close();
+
+        // The next query opens a new connection, which is how callers reconnect after an error.
+        $this->assertNotEmpty($this->connection->query('SHOW TABLES')->getStored());
+    }
+
     public function testEscape()
     {
         $result = $this->connection->escape('\' "" \'\' ');

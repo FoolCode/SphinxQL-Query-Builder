@@ -55,7 +55,8 @@ EXPECT_BUDDY=1 vendor/bin/phpunit --configuration tests/travis/pdo.phpunit.xml
 ```
 
 - `-t` is needed under rootless Podman: without a TTY the stock entrypoint
-  cannot hand the daemon log to the container's stdout and searchd exits.
+  fails with `chown: changing ownership of '/dev/stdout': Permission denied`
+  and the container exits.
 - Buddy starts a few seconds after searchd accepts connections.
 - `EXPECT_BUDDY=1` makes the Buddy tests (`CALL QSUGGEST`, `CALL AUTOCOMPLETE`)
   require that Buddy is detected and that the calls run; without it they also

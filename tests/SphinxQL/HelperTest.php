@@ -714,6 +714,11 @@ class HelperTest extends \PHPUnit\Framework\TestCase
         $this->assertSame('MANTICORE', $caps->getEngine(), $context);
         $this->assertTrue($caps->supports('buddy'), $context);
         $this->assertTrue($caps->supports($feature), $context);
+
+        // The test utilities must agree. On this lane SEARCH_BUILD is unset,
+        // so this exercises TestUtil's own engine detection.
+        $this->assertTrue(TestUtil::isManticore($this->conn), 'TestUtil::isManticore() is false; '.$context);
+        $this->assertTrue(TestUtil::supportsBuddy($this->conn), 'TestUtil::supportsBuddy() is false; '.$context);
     }
 
     private function seedBuddyDocuments(string $index): void

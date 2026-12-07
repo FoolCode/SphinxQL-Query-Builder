@@ -550,6 +550,7 @@ class SphinxQL
 
             foreach ($this->match as $match) {
                 $pre = '';
+                $fieldLimited = false;
                 if ($match['column'] instanceof \Closure) {
                     $sub = new MatchBuilder($this);
                     call_user_func($match['column'], $sub);
@@ -560,11 +561,18 @@ class SphinxQL
                     $pre .= '';
                 } elseif (is_array($match['column'])) {
                     $pre .= '@('.implode(',', $match['column']).') ';
+                    $fieldLimited = true;
                 } else {
                     $pre .= '@'.$match['column'].' ';
+                    $fieldLimited = true;
                 }
 
-                if ($match['half']) {
+                if ($fieldLimited && $this->isTermlessMatchValue($match['value'])) {
+                    // A field-limited group with nothing to search for, such as `(@title ####)`
+                    // or `(@title )`, is a syntax error in Sphinx and Manticore. As a phrase it
+                    // parses, and the engine treats it like any other token it does not index.
+                    $pre .= '"'.$this->escapeMatch($match['value']).'"';
+                } elseif ($match['half']) {
                     $pre .= $this->halfEscapeMatch($match['value']);
                 } else {
                     $pre .= $this->escapeMatch($match['value']);
@@ -1857,6 +1865,27 @@ class SphinxQL
         }
 
         return mb_strtolower(str_replace(array_keys($this->escape_full_chars), array_values($this->escape_full_chars), $string), 'utf8');
+    }
+
+    /**
+     * Tells whether a MATCH() value has no letter or digit, so it cannot contain a search term.
+     * Expressions are passed through as written, and invalid UTF-8 is left to the escapers.
+     *
+     * @param mixed $value
+     *
+     * @return bool
+     */
+    private function isTermlessMatchValue($value): bool
+    {
+        if ($value instanceof Expression) {
+            return false;
+        }
+
+        if ($value !== null && !is_scalar($value)) {
+            return false;
+        }
+
+        return preg_match('/[\p{L}\p{N}]/u', (string) $value) === 0;
     }
 
     /**

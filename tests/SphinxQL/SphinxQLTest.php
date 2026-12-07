@@ -543,6 +543,73 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
      * @covers \Foolz\SphinxQL\SphinxQL::compileMatch
      * @covers \Foolz\SphinxQL\SphinxQL::halfEscapeMatch
      */
+    /**
+     * @return array<string,array{string|array<int,string>,string,bool,string}>
+     */
+    public static function termlessMatchProvider(): array
+    {
+        // Before the fix each of these compiled to a group like `(@title ####)`, a syntax error.
+        return array(
+            'percent signs (#210)' => array('title', '%%%%', false, '(@title \"%%%%\")'),
+            'dashes (#210)' => array('title', '----', false, '(@title \"\\\\-\\\\-\\\\-\\\\-\")'),
+            'hashes (#210)' => array('title', '####', false, '(@title \"####\")'),
+            'whitespace only (#131)' => array('title', ' ', false, '(@title \" \")'),
+            'empty string' => array('title', '', false, '(@title \"\")'),
+            'several fields' => array(array('title', 'content'), '####', false, '(@(title,content) \"####\")'),
+            'half escape' => array('title', '|', true, '(@title \"\\\\|\")'),
+        );
+    }
+
+    /**
+     * @dataProvider termlessMatchProvider
+     *
+     * @param string|array<int,string> $column
+     */
+    public function testMatchWithoutSearchTerms($column, string $value, bool $half, string $expectedMatch): void
+    {
+        $this->refill();
+
+        $query = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match($column, $value, $half);
+
+        $this->assertSame("SELECT * FROM rt WHERE MATCH('".$expectedMatch."')", $query->compile()->getCompiled());
+        $this->assertCount(0, $query->execute()->getStored());
+    }
+
+    public function testMatchWithoutSearchTermsIsIgnoredNextToOtherTerms(): void
+    {
+        $this->refill();
+
+        $query = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('content', 'content')
+            ->match('title', '####');
+
+        $this->assertSame(
+            'SELECT * FROM rt WHERE MATCH(\'(@content content) (@title \"####\")\')',
+            $query->compile()->getCompiled()
+        );
+        // Like any token the index does not keep, the term-less group does not narrow the result.
+        $this->assertCount(2, $query->execute()->getStored());
+    }
+
+    public function testMatchWithSearchTermsIsUnchanged(): void
+    {
+        $compiled = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('title', '(test')
+            ->match('*', '####')
+            ->match('content', 'a-b')
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame("SELECT * FROM rt WHERE MATCH('(@title \\\\(test) (####) (@content a\\\\-b)')", $compiled);
+    }
+
     public function testMatch()
     {
         $this->refill();

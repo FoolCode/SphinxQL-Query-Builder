@@ -1,5 +1,7 @@
 <?php
 
+use Foolz\SphinxQL\Drivers\ConnectionInterface;
+use Foolz\SphinxQL\Exception\DatabaseException;
 use Foolz\SphinxQL\Exception\SphinxQLException;
 use Foolz\SphinxQL\Percolate;
 use Foolz\SphinxQL\Tests\TestUtil;
@@ -42,6 +44,11 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
             $this->expectExceptionMessage('Query can\'t be empty');
         }
 
+        if ($testNumber == 9) {
+            $this->expectException(SphinxQLException::class);
+            $this->expectExceptionMessage('Filter contains invalid characters');
+        }
+
         $percolate = new Percolate(self::$conn);
         $percolate = $percolate
             ->insert($query)
@@ -57,7 +64,7 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
 
         $percolate->execute();
 
-        if (in_array($testNumber, [1, 4, 5, 6, 7, 8, 9, 11])) {
+        if (in_array($testNumber, [1, 4, 5, 6, 7, 8, 11])) {
             $this->assertEquals($compiledQuery, $percolate->getLastQuery());
         }
 
@@ -77,7 +84,7 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
          * 6) Insert with tags as array of string without filter
          * 7) Insert tags with special symbols
          * 8) Insert with filter, withowt tags
-         * 9) Insert filter with special symbols
+         * 9) Insert filter with special symbols (rejected, not stripped)
          * 10) Insert two filters
          * 11) Insert filter + tags
          */
@@ -162,7 +169,7 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
                 'pq',
                 null,
                 'p\@r\'ice>3',
-                'INSERT INTO pq (query, filters) VALUES (\'catch me if can\', \'price>3\')'
+                null
             ],
 
             [
@@ -299,4 +306,210 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
         ];
     }
 
+
+    private static function connection(): ConnectionInterface
+    {
+        $conn = self::$conn;
+        if (!$conn instanceof ConnectionInterface) {
+            throw new \RuntimeException('Connection not initialised');
+        }
+
+        return $conn;
+    }
+
+    /**
+     * Regression: CALL PQ values were wrapped in quotes without being
+     * escaped, so a quote or backslash in a document broke the SQL.
+     *
+     * @dataProvider callPqEscapingProvider
+     * @param string|array<mixed> $documents
+     */
+    public function testCallPqEscapesDocuments(string|array $documents, string $compiled): void
+    {
+        $percolate = new Percolate(self::connection());
+        $result = $percolate
+            ->callPQ()
+            ->from('pq')
+            ->documents($documents)
+            ->execute();
+
+        $this->assertSame($compiled, $percolate->getLastQuery());
+        $this->assertCount(0, $result->fetchAllAssoc());
+    }
+
+    /**
+     * Regression: the index name was concatenated into CALL PQ unescaped.
+     */
+    public function testCallPqEscapesIndexName(): void
+    {
+        $percolate = new Percolate(self::connection());
+
+        try {
+            $percolate
+                ->callPQ()
+                ->from("p'q")
+                ->documents('zzindex')
+                ->execute();
+            $this->fail('CALL PQ on an unknown index should fail');
+        } catch (DatabaseException $e) {
+            // expected: the index does not exist
+        }
+
+        $this->assertSame(
+            <<<'SQL'
+            CALL PQ ('p\'q', 'zzindex' , 0 as docs_json)
+            SQL,
+            $percolate->getLastQuery()
+        );
+    }
+
+    /**
+     * @return array<string, array{0: string|array<mixed>, 1: string}>
+     */
+    public static function callPqEscapingProvider(): array
+    {
+        return [
+            'plain string' => [
+                "it's a back\\slash",
+                <<<'SQL'
+                CALL PQ ('pq', 'it\'s a back\\slash' , 0 as docs_json)
+                SQL,
+            ],
+            'array of plain strings' => [
+                ["it's", 'back\\slash'],
+                <<<'SQL'
+                CALL PQ ('pq', ('it\'s', 'back\\slash') , 0 as docs_json)
+                SQL,
+            ],
+            'associative array' => [
+                ['subject' => "it's \"quoted\" back\\slash"],
+                <<<'SQL'
+                CALL PQ ('pq', '{\"subject\":\"it\'s \\\"quoted\\\" back\\\\slash\"}' , 1 as docs_json)
+                SQL,
+            ],
+            'array of associative arrays' => [
+                [['subject' => "it's"], ['subject' => 'back\\slash']],
+                <<<'SQL'
+                CALL PQ ('pq', ('{\"subject\":\"it\'s\"}', '{\"subject\":\"back\\\\slash\"}') , 1 as docs_json)
+                SQL,
+            ],
+            'json object string' => [
+                <<<'JSON'
+                {"subject":"it's back\\slash"}
+                JSON,
+                <<<'SQL'
+                CALL PQ ('pq', '{\"subject\":\"it\'s back\\\\slash\"}' , 1 as docs_json)
+                SQL,
+            ],
+            'json array string' => [
+                <<<'JSON'
+                [{"subject":"it's"},{"subject":"back\\slash"}]
+                JSON,
+                <<<'SQL'
+                CALL PQ ('pq', ('{\"subject\":\"it\'s\"}', '{\"subject\":\"back\\\\slash\"}') , 1 as docs_json)
+                SQL,
+            ],
+            'array of json object strings' => [
+                [
+                    <<<'JSON'
+                    {"subject":"it's"}
+                    JSON,
+                    <<<'JSON'
+                    {"subject":"back\\slash"}
+                    JSON,
+                ],
+                <<<'SQL'
+                CALL PQ ('pq', ('{\"subject\":\"it\'s\"}', '{\"subject\":\"back\\\\slash\"}') , 1 as docs_json)
+                SQL,
+            ],
+        ];
+    }
+
+    /**
+     * Regression: filter() stripped "!" and "<", so "price!=1" was stored
+     * as "price=1" and "<" comparisons were mangled.
+     *
+     * @dataProvider filterOperatorProvider
+     */
+    public function testFilterKeepsComparisonOperators(
+        string $term,
+        string $filter,
+        int $matchingPrice,
+        int $otherPrice
+    ): void {
+        $percolate = new Percolate(self::connection());
+        $percolate
+            ->insert($term)
+            ->into('pq')
+            ->filter($filter)
+            ->execute();
+
+        $this->assertSame(
+            "INSERT INTO pq (query, filters) VALUES ('".$term."', '".$filter."')",
+            $percolate->getLastQuery()
+        );
+
+        $matches = (new Percolate(self::connection()))
+            ->callPQ()
+            ->from('pq')
+            ->documents(['subject' => $term, 'price' => $matchingPrice])
+            ->options([Percolate::OPTION_QUERY => 1])
+            ->execute()
+            ->fetchAllAssoc();
+        $this->assertCount(1, $matches);
+        // Manticore 2.x names the column `Filters` and echoes the stored
+        // filter with a leading space; current Manticore names it `filters`.
+        $filtersColumn = array_key_exists('Filters', $matches[0]) ? 'Filters' : 'filters';
+        $stored = $matches[0][$filtersColumn] ?? null;
+        $this->assertSame($filter, is_string($stored) ? trim($stored) : $stored);
+
+        $misses = (new Percolate(self::connection()))
+            ->callPQ()
+            ->from('pq')
+            ->documents(['subject' => $term, 'price' => $otherPrice])
+            ->execute()
+            ->fetchAllAssoc();
+        $this->assertCount(0, $misses);
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: int, 3: int}>
+     */
+    public static function filterOperatorProvider(): array
+    {
+        return [
+            'not equal' => ['zzfilterneq', 'price!=1', 2, 1],
+            'less than' => ['zzfilterlt', 'price<5', 4, 5],
+            'less than or equal' => ['zzfilterlte', 'price<=5', 5, 6],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidFilterProvider
+     */
+    public function testFilterRejectsInvalidCharacters(string $filter): void
+    {
+        $this->expectException(SphinxQLException::class);
+        $this->expectExceptionMessage('Filter contains invalid characters');
+
+        (new Percolate(self::connection()))
+            ->insert('zzinvalidfilter')
+            ->into('pq')
+            ->filter($filter);
+    }
+
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function invalidFilterProvider(): array
+    {
+        return [
+            'statement separator' => ['price>3; DROP TABLE pq'],
+            'at sign' => ['p@rice>3'],
+            'backslash' => ['price>3\\'],
+            'double quote' => ['price="3"'],
+            'comment' => ['price>3 #'],
+            'backtick' => ['`price`>3'],
+        ];
+    }
 }

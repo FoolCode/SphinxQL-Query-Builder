@@ -128,10 +128,7 @@ class ResultSet implements ResultSetInterface
      */
     public function current(): mixed
     {
-        $row = $this->fetched;
-        unset($this->fetched);
-
-        return $row;
+        return $this->fetched;
     }
 
     /**

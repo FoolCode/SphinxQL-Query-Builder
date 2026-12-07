@@ -301,6 +301,36 @@ class ResultSetTest extends \PHPUnit\Framework\TestCase
         $this->assertEquals($res->count(), count($res));
     }
 
+    public function testCurrentIsIdempotent(): void
+    {
+        $this->refill();
+        $res = self::$conn->query('SELECT * FROM rt ORDER BY id ASC');
+
+        $res->rewind();
+        $first = $res->current();
+        $this->assertIsArray($first);
+        $this->assertSame('10', $first['id']);
+        // v4.0.0 threw "Typed property ...::$fetched must not be accessed before initialization" here.
+        $this->assertSame($first, $res->current());
+        $this->assertSame(0, $res->key());
+
+        $res->next();
+        $second = $res->current();
+        $this->assertIsArray($second);
+        $this->assertSame('11', $second['id']);
+        $this->assertSame($second, $res->current());
+        $this->assertSame(1, $res->key());
+
+        $ids = array();
+        foreach ($res as $key => $row) {
+            $this->assertIsArray($row);
+            $this->assertSame($row, $res->current());
+            $ids[$key] = $row['id'];
+        }
+
+        $this->assertSame(array('10', '11', '12', '13', '14', '15', '16', '17'), $ids);
+    }
+
     public function testIterator()
     {
         $expect = array(

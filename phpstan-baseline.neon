@@ -1727,7 +1727,7 @@ parameters:
 
 		-
 			message: "#^Interface Foolz\\\\SphinxQL\\\\Drivers\\\\ResultSetInterface referenced with incorrect case\\: Foolz\\\\Sphinxql\\\\Drivers\\\\ResultSetInterface\\.$#"
-			count: 6
+			count: 8
 			path: tests/SphinxQL/MultiResultSetTest.php
 
 		-

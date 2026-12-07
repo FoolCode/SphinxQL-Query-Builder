@@ -20,14 +20,13 @@ class Connection extends ConnectionBase
     {
         $this->ensureConnection();
 
-        $statement = $this->connection->prepare($query);
-
         try {
+            $statement = $this->connection->prepare($query);
             $statement->execute();
         } catch (PDOException $exception) {
             throw new DatabaseException(
                 '[pdo][query][' . $exception->getCode() . '] ' . $exception->getMessage() . ' [ ' . $query . ' ]',
-                (int)$exception->getCode(),
+                self::driverErrorCode($exception),
                 $exception
             );
         }
@@ -70,7 +69,7 @@ class Connection extends ConnectionBase
         } catch (PDOException $exception) {
             throw new ConnectionException(
                 '[pdo][connect]['.$exception->getCode().'] '.$exception->getMessage().' [dsn='.$dsn.']',
-                (int) $exception->getCode(),
+                self::driverErrorCode($exception),
                 $exception
             );
         }
@@ -82,14 +81,25 @@ class Connection extends ConnectionBase
     }
 
     /**
-     * @return bool
-     * @throws ConnectionException
+     * Checks that the server still answers on this connection.
+     *
+     * PDO has no native ping, so this runs a status query. It does not change
+     * what SHOW META reports for the previous query.
+     *
+     * @return bool True if the server answered, false if the connection is lost
+     * @throws ConnectionException When no connection can be opened
      */
     public function ping(): bool
     {
         $this->ensureConnection();
 
-        return $this->connection !== null;
+        try {
+            $this->query("SHOW STATUS LIKE 'uptime'");
+        } catch (DatabaseException $exception) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -108,12 +118,32 @@ class Connection extends ConnectionBase
         } catch (PDOException $exception) {
             throw new DatabaseException(
                 '[pdo][multi_query]['.$exception->getCode().'] '.$exception->getMessage().' [ '.implode(';', $queue).' ]',
-                (int) $exception->getCode(),
+                self::driverErrorCode($exception),
                 $exception
             );
         }
 
         return new MultiResultSet(new MultiResultSetAdapter($statement));
+    }
+
+    /**
+     * Returns the server's numeric error code (e.g. 1064, 2006) for a PDOException.
+     *
+     * PDOException::getCode() is the SQLSTATE, which is "HY000" for most
+     * connection errors; the MySQL error number is in errorInfo[1]. Using it
+     * gives the same exception codes as the MySQLi driver.
+     *
+     * @param PDOException $exception
+     *
+     * @return int
+     */
+    private static function driverErrorCode(PDOException $exception): int
+    {
+        if (isset($exception->errorInfo[1]) && is_numeric($exception->errorInfo[1])) {
+            return (int) $exception->errorInfo[1];
+        }
+
+        return is_numeric($exception->getCode()) ? (int) $exception->getCode() : 0;
     }
 
     /**

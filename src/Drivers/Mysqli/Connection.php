@@ -85,23 +85,32 @@ class Connection extends ConnectionBase
     /**
      * Pings the Sphinx server.
      *
-     * @return bool True if connected, false otherwise
-     * @throws ConnectionException
+     * @return bool True if the server answered, false if the connection is lost
+     * @throws ConnectionException When no connection can be opened
      */
     public function ping(): bool
     {
         $this->ensureConnection();
 
-        return $this->getConnection()->ping();
+        try {
+            return @$this->getConnection()->ping();
+        } catch (mysqli_sql_exception $exception) {
+            return false;
+        }
     }
 
     /**
+     * Closes the connection. Calling it when no connection is open does nothing,
+     * so it is safe to call before reconnecting after an error.
+     *
      * @inheritdoc
      */
     public function close(): self
     {
-        $this->mbPop();
-        $this->getConnection()->close();
+        if ($this->connection !== null) {
+            $this->mbPop();
+            $this->getConnection()->close();
+        }
 
         return parent::close();
     }
@@ -133,8 +142,10 @@ class Connection extends ConnectionBase
         }
 
         if ($this->getConnection()->error) {
-            throw new DatabaseException('[mysqli][query]['.$this->getConnection()->errno.'] '.
-                $this->getConnection()->error.' [ '.$query.' ]');
+            throw new DatabaseException(
+                '[mysqli][query]['.$this->getConnection()->errno.'] '.$this->getConnection()->error.' [ '.$query.' ]',
+                $this->getConnection()->errno
+            );
         }
 
         return new ResultSet(new ResultSetAdapter($this, $resource));
@@ -164,8 +175,11 @@ class Connection extends ConnectionBase
         }
 
         if ($this->getConnection()->error) {
-            throw new DatabaseException('[mysqli][multi_query]['.$this->getConnection()->errno.'] '.
-                $this->getConnection()->error.' [ '.implode(';', $queue).' ]');
+            throw new DatabaseException(
+                '[mysqli][multi_query]['.$this->getConnection()->errno.'] '.$this->getConnection()->error
+                .' [ '.implode(';', $queue).' ]',
+                $this->getConnection()->errno
+            );
         }
 
         return new MultiResultSet(new MultiResultSetAdapter($this));

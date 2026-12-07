@@ -602,7 +602,44 @@ class SphinxQL
             return 'WHERE '.$compiled.' ';
         }
 
+        // The clause is appended to `WHERE MATCH(...)`. AND binds tighter than OR,
+        // so a top-level OR must be grouped or it would escape the MATCH() filter.
+        if ($this->hasTopLevelOr($this->where)) {
+            return 'AND ( '.$compiled.' ) ';
+        }
+
         return 'AND '.$compiled.' ';
+    }
+
+    /**
+     * Tells whether a tokenized boolean clause joins anything with OR outside of a group.
+     *
+     * @param array<array<string, mixed>> $tokens
+     *
+     * @return bool
+     */
+    private function hasTopLevelOr(array $tokens): bool
+    {
+        $depth = 0;
+
+        foreach ($tokens as $token) {
+            $type = isset($token['type']) ? $token['type'] : 'condition';
+
+            if ($type === 'close') {
+                $depth--;
+                continue;
+            }
+
+            if ($depth === 0 && isset($token['boolean']) && $token['boolean'] === 'OR') {
+                return true;
+            }
+
+            if ($type === 'open') {
+                $depth++;
+            }
+        }
+
+        return false;
     }
 
     /**

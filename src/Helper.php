@@ -1163,11 +1163,28 @@ class Helper
         try {
             $rows = $this->connection->query('SELECT VERSION()')->getStored();
             $firstRow = isset($rows[0]) ? $rows[0] : array();
+            $version = (string) reset($firstRow);
 
-            return (string) reset($firstRow);
+            if ($version !== '') {
+                return $version;
+            }
         } catch (\Exception $exception) {
-            return 'unknown';
+            // Manticore before 6.x has no VERSION() function; try the status counter below.
         }
+
+        try {
+            $rows = $this->connection->query("SHOW STATUS LIKE 'version'")->getStored();
+            $values = (isset($rows[0]) && is_array($rows[0])) ? array_values($rows[0]) : array();
+            $version = isset($values[1]) ? (string) $values[1] : '';
+
+            if ($version !== '') {
+                return $version;
+            }
+        } catch (\Exception $exception) {
+            // Fall through to unknown.
+        }
+
+        return 'unknown';
     }
 
     /**
@@ -1179,7 +1196,13 @@ class Helper
     {
         $versionLower = strtolower((string) $version);
 
-        if (strpos($versionLower, 'manticore') !== false) {
+        // Manticore does not name itself in its version string. It reports
+        // `<semver> <commit>@<build date>`, e.g. "6.3.6 593045790@24080214" or
+        // "32.1.3 9d4cd4df2@26112010 (columnar 14.5.8 12f86b4@26111616) ...",
+        // so match its `<commit>@<build date>` stamp as well.
+        if (strpos($versionLower, 'manticore') !== false
+            || preg_match('/^\d+\.\d+\.\d+\S*\s+[0-9a-f]+@\d+/i', (string) $version)
+        ) {
             return 'MANTICORE';
         }
         if (preg_match('/^3\./', (string) $version) || strpos($versionLower, 'sphinx 3') !== false) {

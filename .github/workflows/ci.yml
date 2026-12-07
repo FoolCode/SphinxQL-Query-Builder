@@ -23,10 +23,20 @@ jobs:
       matrix:
         php: ['8.2', '8.3']
         driver: [mysqli, pdo]
-        search_build: [SPHINX2, SPHINX3, MANTICORE]
+        # MANTICORE is Manticore 2.6.3 (2018): no VERSION(), no Buddy.
+        # MANTICORE_CURRENT is a current, digest-pinned Manticore with Buddy,
+        # so capability detection, SHOW VERSION, CALL QSUGGEST and
+        # CALL AUTOCOMPLETE run for real.
+        search_build: [SPHINX2, SPHINX3, MANTICORE, MANTICORE_CURRENT]
     env:
       DRIVER: ${{ matrix.driver }}
-      SEARCH_BUILD: ${{ matrix.search_build }}
+      SEARCH_LANE: ${{ matrix.search_build }}
+      # Tests read SEARCH_BUILD to name engines that cannot report a version
+      # over SQL. It is left empty on MANTICORE_CURRENT so the tests detect the
+      # engine through Helper::getCapabilities(), the code path users run.
+      SEARCH_BUILD: ${{ matrix.search_build != 'MANTICORE_CURRENT' && matrix.search_build || '' }}
+      # Buddy tests must execute on this lane: "unsupported" or a skip fails.
+      EXPECT_BUDDY: ${{ matrix.search_build == 'MANTICORE_CURRENT' && '1' || '' }}
       COVERAGE_LANE: ${{ matrix.php == '8.3' && matrix.driver == 'pdo' && matrix.search_build == 'MANTICORE' }}
 
     steps:
@@ -59,7 +69,8 @@ jobs:
           EXCLUDE_GROUP=""
           SEARCH_IMAGE=""
           SEARCH_DOCKERFILE=""
-          case "$SEARCH_BUILD" in
+          BUILD_ONLY="false"
+          case "$SEARCH_LANE" in
             SPHINX2)
               SEARCH_IMAGE="ghcr.io/foolcode/sphinxql-query-builder-search-sphinx2:sphinx2-latest"
               SEARCH_DOCKERFILE="docker/search/sphinx2/Dockerfile"
@@ -74,8 +85,15 @@ jobs:
               SEARCH_IMAGE="ghcr.io/foolcode/sphinxql-query-builder-search-manticore:manticore-latest"
               SEARCH_DOCKERFILE="docker/search/manticore/Dockerfile"
               ;;
+            MANTICORE_CURRENT)
+              # Always built from the Dockerfile, which pins the upstream image
+              # by digest: a PR that bumps the pin tests the new version.
+              SEARCH_IMAGE="sphinxql-query-builder-search-manticore-current:ci"
+              SEARCH_DOCKERFILE="docker/search/manticore-current/Dockerfile"
+              BUILD_ONLY="true"
+              ;;
             *)
-              echo "Unknown SEARCH_BUILD: $SEARCH_BUILD"
+              echo "Unknown search lane: $SEARCH_LANE"
               exit 1
               ;;
           esac
@@ -83,11 +101,14 @@ jobs:
             echo "search_image=$SEARCH_IMAGE"
             echo "search_dockerfile=$SEARCH_DOCKERFILE"
             echo "exclude_group=$EXCLUDE_GROUP"
+            echo "build_only=$BUILD_ONLY"
           } >> "$GITHUB_OUTPUT"
 
       - name: Fetch search image
         run: |
-          if ! docker pull "${{ steps.vars.outputs.search_image }}"; then
+          if [ "${{ steps.vars.outputs.build_only }}" = "true" ]; then
+            docker build -f "${{ steps.vars.outputs.search_dockerfile }}" -t "${{ steps.vars.outputs.search_image }}" .
+          elif ! docker pull "${{ steps.vars.outputs.search_image }}"; then
             echo "Unable to pull image, building from repository Dockerfile fallback."
             docker build -f "${{ steps.vars.outputs.search_dockerfile }}" -t "${{ steps.vars.outputs.search_image }}" .
           fi
@@ -119,6 +140,36 @@ jobs:
             sleep 1
           done
           echo "searchd did not become SQL-ready on 127.0.0.1:9307"
+          docker logs searchd || true
+          exit 1
+
+      # Buddy starts after searchd accepts connections and serves SHOW VERSION,
+      # CALL QSUGGEST and CALL AUTOCOMPLETE; wait for it so EXPECT_BUDDY tests
+      # do not race its startup.
+      - name: Wait for Buddy
+        if: env.EXPECT_BUDDY == '1'
+        run: |
+          n=0
+          while [ "$n" -lt 90 ]; do
+            if php -r '
+              try {
+                $pdo = new PDO("mysql:host=127.0.0.1;port=9307", "", "");
+                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+                foreach ($pdo->query("SHOW VERSION") as $row) {
+                  if (stripos((string) $row["Component"], "buddy") !== false) {
+                    exit(0);
+                  }
+                }
+              } catch (Throwable $exception) {
+              }
+              exit(1);
+            ' >/dev/null 2>&1; then
+              exit 0
+            fi
+            n=$((n + 1))
+            sleep 1
+          done
+          echo "Buddy did not answer SHOW VERSION on 127.0.0.1:9307"
           docker logs searchd || true
           exit 1
 

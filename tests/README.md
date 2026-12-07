@@ -34,3 +34,33 @@ Notes:
 
 - The script copies the repository into a temporary in-container workspace before running tests, so your local working tree is not modified by test artifacts.
 - If Docker image build fails due to a broken local credential helper, the script retries build with an isolated anonymous Docker config for public image pulls.
+
+##### Current Manticore with Buddy (`MANTICORE_CURRENT` lane)
+
+The `MANTICORE` CI lane runs Manticore 2.6.3, which has no `SELECT VERSION()`,
+no `SHOW VERSION` and no Buddy. The `MANTICORE_CURRENT` lane runs the full
+suite against a current Manticore, pinned by digest in
+`docker/search/manticore-current/Dockerfile`, with `tests/manticore-current.conf`
+(see the comments there for how it differs from `tests/manticore.conf`). The
+image also builds `test_udf.so` from `s3_test_udf.c` against the daemon's own
+`sphinxudf.h`.
+
+Run it locally with Docker or Podman:
+
+```bash
+docker build -f docker/search/manticore-current/Dockerfile -t sphinxql-manticore-current .
+docker run -d -t --name searchd -p 9307:9307 sphinxql-manticore-current
+# wait until SHOW VERSION lists a Buddy row, then:
+EXPECT_BUDDY=1 vendor/bin/phpunit --configuration tests/travis/pdo.phpunit.xml
+```
+
+- `-t` is needed under rootless Podman: without a TTY the stock entrypoint
+  fails with `chown: changing ownership of '/dev/stdout': Permission denied`
+  and the container exits.
+- Buddy starts a few seconds after searchd accepts connections.
+- `EXPECT_BUDDY=1` makes the Buddy tests (`CALL QSUGGEST`, `CALL AUTOCOMPLETE`)
+  require that Buddy is detected and that the calls run; without it they also
+  accept "unsupported" so they can run on any engine.
+- Leave `SEARCH_BUILD` unset on this lane: the tests then detect the engine
+  through `Helper::getCapabilities()`. Set it only for engines that cannot
+  report a version over SQL (Sphinx 2.x, Manticore 2.x).

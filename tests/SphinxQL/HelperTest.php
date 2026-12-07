@@ -50,9 +50,14 @@ class HelperTest extends \PHPUnit\Framework\TestCase
 
     public function testShowTables()
     {
-        $this->assertEquals(
-            array(array('Index' => 'rt', 'Type' => 'rt')),
-            $this->createHelper()->showTables('rt')->execute()->getStored()
+        // The name column is `Index` on Sphinx and Manticore 2.x, `Table` on
+        // current Manticore.
+        $this->assertContains(
+            $this->createHelper()->showTables('rt')->execute()->getStored(),
+            array(
+                array(array('Index' => 'rt', 'Type' => 'rt')),
+                array(array('Table' => 'rt', 'Type' => 'rt')),
+            )
         );
     }
 
@@ -68,14 +73,7 @@ class HelperTest extends \PHPUnit\Framework\TestCase
         $describe = $this->createHelper()->describe('rt')->execute()->getStored();
         array_shift($describe);
         $describe = TestUtil::pickColumns($describe, array('Field', 'Type'));
-        $this->assertSame(
-            array(
-                array('Field' => 'title', 'Type' => 'field'),
-                array('Field' => 'content', 'Type' => 'field'),
-                array('Field' => 'gid', 'Type' => 'uint'),
-            ),
-            $describe
-        );
+        $this->assertContains($describe, TestUtil::describeRtShapes());
     }
 
     public function testSetVariable()
@@ -186,7 +184,11 @@ class HelperTest extends \PHPUnit\Framework\TestCase
     public function testUdfNotInstalled()
     {
         $this->expectException(Foolz\SphinxQL\Exception\DatabaseException::class);
-        $this->expectExceptionMessage('Sphinx expr: syntax error');
+        // Sphinx and Manticore 2.x fail in the expression parser. Current
+        // Manticore fails in its query parser ("P09: syntax error"), and when
+        // Buddy is running it answers the failed query with "Failed to parse
+        // query" instead.
+        $this->expectExceptionMessageMatches('/Sphinx expr: syntax error|P09: syntax error|Failed to parse query/');
         $this->conn->query('SELECT MY_UDF()');
     }
 
@@ -194,9 +196,13 @@ class HelperTest extends \PHPUnit\Framework\TestCase
     {
         $returnType = TestUtil::isSphinx3($this->conn) ? 'BIGINT' : 'INT';
         $this->createHelper()->createFunction('my_udf', $returnType, 'test_udf.so')->execute();
-        $this->assertSame(
-            array(array('MY_UDF()' => '42')),
-            $this->conn->query('SELECT MY_UDF()')->getStored()
+        // Current Manticore lower-cases the expression's column name.
+        $this->assertContains(
+            $this->conn->query('SELECT MY_UDF()')->getStored(),
+            array(
+                array(array('MY_UDF()' => '42')),
+                array(array('my_udf()' => '42')),
+            )
         );
         $this->createHelper()->dropFunction('my_udf')->execute();
 
@@ -401,21 +407,39 @@ class HelperTest extends \PHPUnit\Framework\TestCase
         $this->assertArrayHasKey('Value', $status[0]);
     }
 
-    public function testShowIndexStatusExecution()
+    /**
+     * The status row naming the table type: `index_type` on Sphinx and
+     * Manticore 2.x, `table_type` on current Manticore.
+     *
+     * @param array<int,array<string,mixed>> $statusRows
+     *
+     * @return string|null
+     */
+    private function findTypeStatusVariable(array $statusRows): ?string
     {
-        $statusRows = $this->createHelper()->showIndexStatus('rt')->execute()->getStored();
-        $this->assertNotEmpty($statusRows);
-
-        $found = false;
-        foreach ($statusRows as $row) {
-            if (($row['Variable_name'] ?? null) === 'index_type') {
-                $found = true;
-                $this->assertSame('rt', (string) ($row['Value'] ?? ''));
-                break;
+        $names = array_column($statusRows, 'Variable_name');
+        foreach (array('index_type', 'table_type') as $name) {
+            if (in_array($name, $names, true)) {
+                return $name;
             }
         }
 
-        $this->assertTrue($found);
+        return null;
+    }
+
+    public function testShowIndexStatusExecution()
+    {
+        $statusRows = $this->createHelper()->showIndexStatus('rt')->execute()->getStored();
+        if (!is_array($statusRows)) {
+            $this->fail('SHOW INDEX rt STATUS returned no rows.');
+        }
+        $this->assertNotEmpty($statusRows);
+
+        $typeVariable = $this->findTypeStatusVariable($statusRows);
+        $this->assertNotNull($typeVariable, 'Neither index_type nor table_type in SHOW INDEX rt STATUS.');
+
+        $values = array_column($statusRows, 'Value', 'Variable_name');
+        $this->assertSame('rt', (string) $values[$typeVariable]);
     }
 
     public function testShowIndexStatusLikeExecutionWhenSupported()
@@ -424,9 +448,15 @@ class HelperTest extends \PHPUnit\Framework\TestCase
             $this->markTestSkipped('SHOW INDEX ... STATUS LIKE is not supported by this engine.');
         }
 
-        $statusRows = $this->createHelper()->showIndexStatusLike('rt', 'index_type')->execute()->getStored();
-        $this->assertNotEmpty($statusRows);
-        $this->assertSame('index_type', (string) ($statusRows[0]['Variable_name'] ?? ''));
+        $allRows = $this->createHelper()->showIndexStatus('rt')->execute()->getStored();
+        if (!is_array($allRows)) {
+            $this->fail('SHOW INDEX rt STATUS returned no rows.');
+        }
+        $typeVariable = $this->findTypeStatusVariable($allRows);
+        $this->assertNotNull($typeVariable, 'Neither index_type nor table_type in SHOW INDEX rt STATUS.');
+
+        $statusRows = $this->createHelper()->showIndexStatusLike('rt', $typeVariable)->execute()->getStored();
+        $this->assertSame(array(array('Variable_name' => $typeVariable, 'Value' => 'rt')), $statusRows);
     }
 
     public function testShowTableLikeVariantsExecutionWhenSupported()
@@ -668,8 +698,43 @@ class HelperTest extends \PHPUnit\Framework\TestCase
         $this->assertIsArray($rows);
     }
 
+    /**
+     * On a lane that is known to run Manticore with Buddy (EXPECT_BUDDY=1),
+     * Buddy must be detected and the CALL must run: neither the
+     * "unsupported" branch nor a skip counts as a pass there.
+     */
+    private function assertBuddyDetectedWhenExpected(string $feature): void
+    {
+        if (!TestUtil::expectsBuddy()) {
+            return;
+        }
+
+        $caps = $this->createHelper()->getCapabilities();
+        $context = 'EXPECT_BUDDY=1 but detection reported engine='.$caps->getEngine().', version='.$caps->getVersion();
+        $this->assertSame('MANTICORE', $caps->getEngine(), $context);
+        $this->assertTrue($caps->supports('buddy'), $context);
+        $this->assertTrue($caps->supports($feature), $context);
+
+        // The test utilities must agree. On this lane SEARCH_BUILD is unset,
+        // so this exercises TestUtil's own engine detection.
+        $this->assertTrue(TestUtil::isManticore($this->conn), 'TestUtil::isManticore() is false; '.$context);
+        $this->assertTrue(TestUtil::supportsBuddy($this->conn), 'TestUtil::supportsBuddy() is false; '.$context);
+    }
+
+    private function seedBuddyDocuments(string $index): void
+    {
+        $this->createSphinxQL()
+            ->insert()
+            ->into($index)
+            ->columns(array('id', 'title', 'content', 'gid'))
+            ->values(array(1, 'test', 'teh words', 1))
+            ->execute();
+    }
+
     public function testQSuggestExecutionWhenBuddySupported()
     {
+        $this->assertBuddyDetectedWhenExpected('call_qsuggest');
+
         if (!$this->createHelper()->supports('call_qsuggest')) {
             $this->expectException(Foolz\SphinxQL\Exception\UnsupportedFeatureException::class);
             $this->expectExceptionMessageMatches(
@@ -680,16 +745,25 @@ class HelperTest extends \PHPUnit\Framework\TestCase
             return;
         }
 
-        if (!TestUtil::supportsBuddy($this->conn) || !TestUtil::supportsCommand($this->conn, "CALL QSUGGEST('teh', 'rt')")) {
+        $this->seedBuddyDocuments('rt');
+
+        if (!TestUtil::expectsBuddy()
+            && (!TestUtil::supportsBuddy($this->conn) || !TestUtil::supportsCommand($this->conn, "CALL QSUGGEST('teh', 'rt')"))
+        ) {
             $this->markTestSkipped('CALL QSUGGEST runtime requires Manticore Buddy support.');
         }
 
         $rows = $this->createHelper()->callQSuggest('teh', 'rt')->execute()->getStored();
         $this->assertIsArray($rows);
+        if (TestUtil::expectsBuddy()) {
+            $this->assertContains('test', array_column($rows, 'suggest'));
+        }
     }
 
     public function testAutocompleteExecutionWhenBuddySupported()
     {
+        $this->assertBuddyDetectedWhenExpected('call_autocomplete');
+
         if (!$this->createHelper()->supports('call_autocomplete')) {
             $this->expectException(Foolz\SphinxQL\Exception\UnsupportedFeatureException::class);
             $this->expectExceptionMessageMatches(
@@ -700,11 +774,18 @@ class HelperTest extends \PHPUnit\Framework\TestCase
             return;
         }
 
-        if (!TestUtil::supportsBuddy($this->conn) || !TestUtil::supportsCommand($this->conn, "CALL AUTOCOMPLETE('te', 'rt')")) {
+        $this->seedBuddyDocuments('rt');
+
+        if (!TestUtil::expectsBuddy()
+            && (!TestUtil::supportsBuddy($this->conn) || !TestUtil::supportsCommand($this->conn, "CALL AUTOCOMPLETE('te', 'rt')"))
+        ) {
             $this->markTestSkipped('CALL AUTOCOMPLETE runtime requires Manticore Buddy support.');
         }
 
         $rows = $this->createHelper()->callAutocomplete('te', 'rt')->execute()->getStored();
         $this->assertIsArray($rows);
+        if (TestUtil::expectsBuddy()) {
+            $this->assertContains('test', array_column($rows, 'query'));
+        }
     }
 }

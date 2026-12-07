@@ -116,15 +116,8 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
 
         array_shift($describe);
         $describe = TestUtil::pickColumns($describe, array('Field', 'Type'));
-        $this->assertSame(
-            array(
-                //	array('Field' => 'id', 'Type' => 'integer'), this can be bigint on id64 sphinx
-                array('Field' => 'title', 'Type' => 'field'),
-                array('Field' => 'content', 'Type' => 'field'),
-                array('Field' => 'gid', 'Type' => 'uint'),
-            ),
-            $describe
-        );
+        // The id row is dropped above: it can be bigint on id64 sphinx.
+        $this->assertContains($describe, TestUtil::describeRtShapes());
 
         $describe = $this->createSphinxQL()
             ->query('DESCRIBE rt');
@@ -135,15 +128,8 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
 
         array_shift($describe);
         $describe = TestUtil::pickColumns($describe, array('Field', 'Type'));
-        $this->assertSame(
-            array(
-                //	array('Field' => 'id', 'Type' => 'integer'), this can be bigint on id64 sphinx
-                array('Field' => 'title', 'Type' => 'field'),
-                array('Field' => 'content', 'Type' => 'field'),
-                array('Field' => 'gid', 'Type' => 'uint'),
-            ),
-            $describe
-        );
+        // The id row is dropped above: it can be bigint on id64 sphinx.
+        $this->assertContains($describe, TestUtil::describeRtShapes());
     }
 
     /**

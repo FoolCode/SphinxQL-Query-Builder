@@ -120,7 +120,7 @@ class Percolate
     /**
      * Characters allowed in a stored query filter (see filter())
      */
-    private const FILTER_PATTERN = '/^[A-Za-z0-9_\s.,()\[\]\'=!<>+\-*\/]+$/D';
+    private const FILTER_PATTERN = '/^[A-Za-z0-9_\s.,()\[\]\'=!<>+\-*\/%&|]+$/D';
 
     /**
      * @param ConnectionInterface $connection
@@ -274,7 +274,7 @@ class Percolate
         if (preg_match(self::FILTER_PATTERN, $filter) !== 1) {
             throw new SphinxQLException(
                 'Filter contains invalid characters. Allowed are letters, digits, whitespace, '
-                . 'underscore, single quotes and . , ( ) [ ] = ! < > + - * /'
+                . 'underscore, single quotes and . , ( ) [ ] = ! < > + - * / % & |'
             );
         }
         $this->filters = $filter;

@@ -1,6 +1,7 @@
 <?php
 
 use Foolz\SphinxQL\Drivers\ConnectionInterface;
+use Foolz\SphinxQL\Exception\DatabaseException;
 use Foolz\SphinxQL\Exception\SphinxQLException;
 use Foolz\SphinxQL\Percolate;
 use Foolz\SphinxQL\Tests\TestUtil;
@@ -337,6 +338,32 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * Regression: the index name was concatenated into CALL PQ unescaped.
+     */
+    public function testCallPqEscapesIndexName(): void
+    {
+        $percolate = new Percolate(self::connection());
+
+        try {
+            $percolate
+                ->callPQ()
+                ->from("p'q")
+                ->documents('zzindex')
+                ->execute();
+            $this->fail('CALL PQ on an unknown index should fail');
+        } catch (DatabaseException $e) {
+            // expected: the index does not exist
+        }
+
+        $this->assertSame(
+            <<<'SQL'
+            CALL PQ ('p\'q', 'zzindex' , 0 as docs_json)
+            SQL,
+            $percolate->getLastQuery()
+        );
+    }
+
+    /**
      * @return array<string, array{0: string|array<mixed>, 1: string}>
      */
     public static function callPqEscapingProvider(): array
@@ -480,6 +507,7 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
             'backslash' => ['price>3\\'],
             'double quote' => ['price="3"'],
             'comment' => ['price>3 #'],
+            'backtick' => ['`price`>3'],
         ];
     }
 }

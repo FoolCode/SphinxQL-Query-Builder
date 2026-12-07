@@ -209,15 +209,24 @@ class PercolateQueriesTest extends \PHPUnit\Framework\TestCase
             ->execute();
 
 
+        // Manticore 2.x names the CALL PQ columns `UID` and `Query`, with ids
+        // counting up from 1. Current Manticore names them `id` and `query`
+        // and generates 64-bit ids.
         if (in_array($testNumber, [1, 4, 5, 6, 7, 8, 9, 11])) {
             $query = $query->fetchAllAssoc();
-            $this->assertEquals($result[0], $query[0]['Query']);
+            $queryColumn = array_key_exists('Query', $query[0]) ? 'Query' : 'query';
+            $this->assertEquals($result[0], $query[0][$queryColumn]);
             $this->assertEquals($result[1], count($query));
         }
 
         if ($testNumber == 10) {
             $query = $query->fetchAllAssoc();
-            $this->assertEquals($result[0], $query[0]['UID']);
+            if (array_key_exists('UID', $query[0])) {
+                $this->assertEquals($result[0], $query[0]['UID']);
+            } else {
+                $this->assertSame(array('id'), array_keys($query[0]));
+                $this->assertMatchesRegularExpression('/^[1-9][0-9]*$/', (string) $query[0]['id']);
+            }
             $this->assertEquals($result[1], count($query));
         }
 

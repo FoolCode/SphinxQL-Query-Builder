@@ -158,25 +158,47 @@ class ConnectionTest extends \PHPUnit\Framework\TestCase
         $this->connection->getConnection();
     }
 
+    /**
+     * SHOW META on a fresh connection. Current Manticore adds a
+     * `total_relation` row after `total_found`; older engines do not.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     *
+     * @return array<int,array<string,string>>
+     */
+    private function expectedEmptyMeta(array $rows): array
+    {
+        $expected = array(
+            array('Variable_name' => 'total', 'Value' => '0'),
+            array('Variable_name' => 'total_found', 'Value' => '0'),
+        );
+        if (in_array('total_relation', array_column($rows, 'Variable_name'), true)) {
+            $expected[] = array('Variable_name' => 'total_relation', 'Value' => 'eq');
+        }
+        $expected[] = array('Variable_name' => 'time', 'Value' => '0.000');
+
+        return $expected;
+    }
+
     public function testQuery()
     {
         $this->connection->connect();
-        $this->assertSame(array(
-            array('Variable_name' => 'total', 'Value' => '0'),
-            array('Variable_name' => 'total_found', 'Value' => '0'),
-            array('Variable_name' => 'time', 'Value' => '0.000'),
-        ), $this->connection->query('SHOW META')->getStored());
+        $rows = $this->connection->query('SHOW META')->getStored();
+        if (!is_array($rows)) {
+            $this->fail('SHOW META returned no rows.');
+        }
+        $this->assertSame($this->expectedEmptyMeta($rows), $rows);
     }
 
     public function testMultiQuery()
     {
         $this->connection->connect();
         $query = $this->connection->multiQuery(array('SHOW META'));
-        $this->assertSame(array(
-            array('Variable_name' => 'total', 'Value' => '0'),
-            array('Variable_name' => 'total_found', 'Value' => '0'),
-            array('Variable_name' => 'time', 'Value' => '0.000'),
-        ), $query->getNext()->fetchAllAssoc());
+        $rows = $query->getNext()->fetchAllAssoc();
+        if (!is_array($rows)) {
+            $this->fail('SHOW META returned no rows.');
+        }
+        $this->assertSame($this->expectedEmptyMeta($rows), $rows);
     }
 
     public function testEmptyMultiQuery()

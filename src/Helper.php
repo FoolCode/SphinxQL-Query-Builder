@@ -611,7 +611,7 @@ class Helper
      *
      * @param string      $text
      * @param string      $index
-     * @param null|string $hits
+     * @param null|bool|int|string $hits Whether to include docs/hits stats: 0, 1, true, false or null (server default)
      *
      * @return SphinxQL A SphinxQL object ready to be ->execute();
      * @throws Exception\ConnectionException
@@ -621,8 +621,8 @@ class Helper
     {
         $this->assertNonEmptyString($text, 'callKeywords() text');
         $this->assertNonEmptyString($index, 'callKeywords() index');
-        if ($hits !== null && !in_array($hits, array(0, 1, '0', '1'), true)) {
-            throw new SphinxQLException('callKeywords() hits must be 0, 1, or null.');
+        if ($hits !== null && !in_array($hits, array(0, 1, '0', '1', true, false), true)) {
+            throw new SphinxQLException('callKeywords() hits must be 0, 1, true, false, or null.');
         }
 
         $arr = array($text, $index);

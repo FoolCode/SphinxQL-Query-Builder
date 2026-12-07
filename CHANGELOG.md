@@ -1,3 +1,10 @@
+#### 4.1.0
+* Fixed `Percolate` `CALL PQ` SQL injection: documents and the index name are now escaped through the connection, and each document in a list is quoted on its own (a quote or backslash in a document no longer breaks the query)
+* Fixed `Percolate::filter()` silently rewriting filters: comparison operators such as `!=`, `<` and `<=` are now kept (`gid!=1` no longer becomes `gid=1`)
+* **Behaviour change:** `Percolate::filter()` now validates against an allowlist instead of deleting characters, and throws `SphinxQLException` for filters containing characters such as `;`, `@`, `\`, `"`, `#`, `:`, `$` or backticks. Callers who escaped `CALL PQ` documents themselves to work around the missing escaping must stop doing so, or the documents will be escaped twice
+* `Percolate` now throws `SphinxQLException` when a document cannot be JSON-encoded, instead of sending an empty string
+* CI now also runs the full suite against a current Manticore release with Buddy, and the Buddy tests fail when Buddy is present but not detected
+
 #### 4.0.1
 * Fixed `MATCH()` combined with `orWhere()`/`orWhereOpen()`: the WHERE clause is now grouped as `MATCH(...) AND ( ... OR ... )`, so OR conditions no longer escape the full-text filter in SELECT, UPDATE and DELETE
 * Fixed `ResultSet::current()` and `MultiResultSet::current()` throwing a typed-property error when called twice before `next()`

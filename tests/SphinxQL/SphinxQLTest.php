@@ -1315,6 +1315,105 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
         );
     }
 
+    public function testMatchWithOrWhereKeepsMatchAsAFilter(): void
+    {
+        // Without grouping this compiled to `MATCH(...) AND gid = 200 OR gid = 304`,
+        // which the engine reads as `(MATCH(...) AND gid = 200) OR gid = 304`.
+        $compiled = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->orWhere('gid', 304)
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "SELECT * FROM rt WHERE MATCH('(@title galaxy)') AND ( gid = 200 OR gid = 304 )",
+            $compiled
+        );
+
+        $compiled = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->orWhereOpen()
+            ->where('gid', 304)
+            ->where('id', '>', 12)
+            ->whereClose()
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "SELECT * FROM rt WHERE MATCH('(@title galaxy)') AND ( gid = 200 OR ( gid = 304 AND id > 12 ) )",
+            $compiled
+        );
+
+        $compiled = $this->createSphinxQL()
+            ->update('rt')
+            ->set(array('gid' => 1))
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->orWhere('gid', 304)
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "UPDATE rt SET gid = 1 WHERE MATCH('(@title galaxy)') AND ( gid = 200 OR gid = 304 )",
+            $compiled
+        );
+
+        $compiled = $this->createSphinxQL()
+            ->delete()
+            ->from('rt')
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->orWhere('gid', 304)
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "DELETE FROM rt WHERE MATCH('(@title galaxy)') AND ( gid = 200 OR gid = 304 )",
+            $compiled
+        );
+    }
+
+    public function testMatchWithAndOnlyWhereIsNotRegrouped(): void
+    {
+        $compiled = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->where('id', '>', 12)
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "SELECT * FROM rt WHERE MATCH('(@title galaxy)') AND gid = 200 AND id > 12",
+            $compiled
+        );
+
+        // An OR that only appears inside an AND-joined group is already safe.
+        $compiled = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->match('title', 'galaxy')
+            ->where('gid', 200)
+            ->whereOpen()
+            ->where('gid', 304)
+            ->orWhere('id', '>', 12)
+            ->whereClose()
+            ->compile()
+            ->getCompiled();
+
+        $this->assertSame(
+            "SELECT * FROM rt WHERE MATCH('(@title galaxy)') AND gid = 200 AND ( gid = 304 OR id > 12 )",
+            $compiled
+        );
+    }
+
     public function testOrHavingAndGroupingCompilation()
     {
         $compiled = $this->createSphinxQL()

@@ -28,6 +28,15 @@ class ResultSet implements ResultSetInterface
     protected int $affected_rows = 0; // leave to 0 so SELECT etc. will be coherent
 
     /**
+     * Whether the statement was a write (no result columns), read once when the result set is created.
+     * A PDO batch shares one PDOStatement across its result sets, so asking the adapter later can
+     * describe a different result set.
+     *
+     * @var bool
+     */
+    protected bool $is_dml = false;
+
+    /**
      * @var array
      */
     protected array $fields = array();
@@ -184,7 +193,9 @@ class ResultSet implements ResultSetInterface
 
     protected function init(): void
     {
-        if ($this->adapter->isDml()) {
+        $this->is_dml = $this->adapter->isDml();
+
+        if ($this->is_dml) {
             $this->affected_rows = $this->adapter->getAffectedRows();
         } else {
             $this->num_rows = $this->adapter->getNumRows();
@@ -277,7 +288,7 @@ class ResultSet implements ResultSetInterface
             return $this;
         }
 
-        if ($this->adapter->isDml()) {
+        if ($this->is_dml) {
             $this->stored = $this->affected_rows;
         } else {
             $this->stored = $this->adapter->store();
@@ -292,7 +303,7 @@ class ResultSet implements ResultSetInterface
     public function getStored(): array|int
     {
         $this->store();
-        if ($this->adapter->isDml()) {
+        if ($this->is_dml) {
             return $this->getAffectedRows();
         }
 

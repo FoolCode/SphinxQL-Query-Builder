@@ -1,3 +1,13 @@
+#### 4.2.0
+* Added `Facet::distinct($column)` for Manticore's `FACET ... DISTINCT`, which adds a `count(distinct <column>)` column to each facet group (based on #207 by @bbaronSVK)
+* Fixed `match()` on a field with a value that has no letter or digit (e.g. `%%%%`, `----`, `####`, a blank string) failing with a syntax error: such values are now sent as a phrase, `(@title "%%%%")` (closes #210, #131)
+* Fixed PDO batch results: `getStored()` on a result set from `multiQuery()`/`executeBatch()` (including facets) returned `0` instead of its rows
+* Fixed `ping()`: it now returns `false` on a lost connection with both drivers (PDO always returned `true`, MySQLi threw `mysqli_sql_exception`)
+* Fixed MySQLi `close()` throwing when no connection was open; it is now safe to call before reconnecting
+* Fixed PDO `query()` letting a `PDOException` from `prepare()` escape instead of wrapping it in `DatabaseException`
+* **Behaviour change:** with the PDO driver, `DatabaseException::getCode()` and `ConnectionException::getCode()` now return the server's error number (e.g. `1064`, `2006`), the same as MySQLi. They used to return the SQLSTATE cast to int (`42000` for a syntax error, `0` for a lost connection)
+* Documented how to detect a lost connection (codes `2006`/`2013`) and reconnect with `close()` in `docs/config.rst`; the library still does not retry queries by itself (see #118)
+
 #### 4.1.0
 * Fixed `Percolate` `CALL PQ` SQL injection: documents and the index name are now escaped through the connection, and each document in a list is quoted on its own (a quote or backslash in a document no longer breaks the query)
 * Fixed `Percolate::filter()` silently rewriting filters: comparison operators such as `!=`, `<` and `<=` are now kept (`gid!=1` no longer becomes `gid=1`)

@@ -1359,10 +1359,12 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
             ->getStored();
 
         $this->assertIsArray($result);
-        $this->assertIsArray($result[1]);
+        $this->assertInstanceOf(\Foolz\SphinxQL\Drivers\ResultSetInterface::class, $result[1]);
+        $rows = $result[1]->getStored();
+        $this->assertIsArray($rows);
 
         $counts = array();
-        foreach ($result[1] as $row) {
+        foreach ($rows as $row) {
             $this->assertIsArray($row);
             $this->assertArrayHasKey('count(distinct id)', $row);
             $counts[$row['gid']] = $row['count(distinct id)'];

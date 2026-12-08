@@ -47,6 +47,13 @@ class Facet
     protected array $order_by = array();
 
     /**
+     * Attribute counted with DISTINCT in each facet group (Manticore)
+     *
+     * @var null|string
+     */
+    protected ?string $distinct = null;
+
+    /**
      * When not null it adds an offset
      *
      * @var null|int
@@ -174,6 +181,29 @@ class Facet
         }
 
         $this->facet[] = new Expression($function.'('.$params.')');
+
+        return $this;
+    }
+
+    /**
+     * DISTINCT clause (Manticore): counts the unique values of an attribute in each facet group.
+     *
+     * `FACET brand_name DISTINCT property` returns an extra `count(distinct property)` column
+     * before `count(*)`. Manticore accepts a single attribute, and when a query has several
+     * facets they must all use the same one.
+     *
+     * @param string $column The attribute to count unique values of
+     *
+     * @return self
+     * @throws SphinxQLException
+     */
+    public function distinct(string $column): self
+    {
+        if (trim($column) === '') {
+            throw new SphinxQLException('distinct() column must be a non-empty string.');
+        }
+
+        $this->distinct = trim($column);
 
         return $this;
     }
@@ -335,6 +365,10 @@ class Facet
 
         if (!empty($this->by)) {
             $query .= 'BY '.$this->by.' ';
+        }
+
+        if ($this->distinct !== null) {
+            $query .= 'DISTINCT '.$this->distinct.' ';
         }
 
         if (!empty($this->order_by)) {

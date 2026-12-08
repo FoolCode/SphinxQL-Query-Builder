@@ -1359,12 +1359,13 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
             ->getStored();
 
         $this->assertIsArray($result);
-        $this->assertInstanceOf(\Foolz\SphinxQL\Drivers\ResultSetInterface::class, $result[1]);
-        $rows = $result[1]->getStored();
-        $this->assertIsArray($rows);
+        $facet = $result[1];
+        $this->assertInstanceOf(\Foolz\SphinxQL\Drivers\ResultSetInterface::class, $facet);
 
+        // Read rows by index, as testFacet() does: it works the same on both drivers.
         $counts = array();
-        foreach ($rows as $row) {
+        for ($i = 0; $i < 5; $i++) {
+            $row = $facet[$i];
             $this->assertIsArray($row);
             $this->assertArrayHasKey('count(distinct id)', $row);
             $counts[$row['gid']] = $row['count(distinct id)'];

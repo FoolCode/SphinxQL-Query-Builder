@@ -96,6 +96,33 @@ class MultiResultSetTest extends \PHPUnit\Framework\TestCase
     }
 
 
+    public function testEachResultSetOfABatchKeepsItsRows(): void
+    {
+        $this->refill();
+
+        // With PDO every result set of a batch shares one PDOStatement. getStored() used to ask
+        // it again whether the result was a write, after it had moved on, and returned 0.
+        $stored = self::$conn->multiQuery(array('SELECT id FROM rt ORDER BY id ASC', 'SELECT COUNT(*) FROM rt'))
+            ->getStored();
+        $this->assertIsArray($stored);
+        $this->assertInstanceOf(ResultSetInterface::class, $stored[0]);
+        $this->assertInstanceOf(ResultSetInterface::class, $stored[1]);
+
+        $rows = $stored[0]->getStored();
+        $this->assertIsArray($rows);
+        $this->assertCount(8, $rows);
+        $this->assertSame(array('id' => '10'), $rows[0]);
+        $this->assertEquals(array(array('count(*)' => 8)), $stored[1]->getStored());
+
+        $res = self::$conn->multiQuery(array('SELECT id FROM rt ORDER BY id ASC', 'SELECT COUNT(*) FROM rt'));
+        $first = $res->getNext();
+        $second = $res->getNext();
+        $this->assertInstanceOf(ResultSetInterface::class, $first);
+        $this->assertInstanceOf(ResultSetInterface::class, $second);
+        $this->assertCount(8, (array) $first->getStored());
+        $this->assertEquals(array(array('count(*)' => 8)), $second->getStored());
+    }
+
     public function testGetNextSetFalse()
     {
         $this->refill();

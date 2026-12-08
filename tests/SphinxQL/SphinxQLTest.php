@@ -1337,6 +1337,40 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
         $this->createSphinxQL()->select()->from('rt')->groupNBy(0);
     }
 
+    public function testFacetDistinct(): void
+    {
+        $capabilities = (new Helper(self::$conn))->getCapabilities();
+        if (!$capabilities->isManticore()) {
+            $this->markTestSkipped(
+                'FACET ... DISTINCT is a Manticore feature (engine='.$capabilities->getEngine().').'
+            );
+        }
+
+        $this->refill();
+
+        $result = $this->createSphinxQL()
+            ->select()
+            ->from('rt')
+            ->facet((new Facet(self::$conn))
+                ->facet(array('gid'))
+                ->distinct('id')
+                ->orderBy('gid', 'ASC'))
+            ->executeBatch()
+            ->getStored();
+
+        $this->assertIsArray($result);
+        $this->assertIsArray($result[1]);
+
+        $counts = array();
+        foreach ($result[1] as $row) {
+            $this->assertIsArray($row);
+            $this->assertArrayHasKey('count(distinct id)', $row);
+            $counts[$row['gid']] = $row['count(distinct id)'];
+        }
+
+        $this->assertEquals(array(200 => 1, 201 => 1, 304 => 3, 500 => 2, 9003 => 1), $counts);
+    }
+
     public function testFacetTypeValidation()
     {
         $this->expectException(Foolz\SphinxQL\Exception\SphinxQLException::class);

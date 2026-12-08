@@ -27,6 +27,13 @@ builder:
     manticore: supported
     notes:
       - "builder-level SQL generation is supported; backend execution support depends on engine/runtime."
+  facet_distinct:
+    api: ["Facet.distinct"]
+    sphinx2: conditional
+    sphinx3: conditional
+    manticore: conditional
+    notes:
+      - "builder-level SQL generation (FACET ... [BY ...] DISTINCT <attr> [ORDER BY ...] [LIMIT ...]) is supported everywhere; execution needs a Manticore release with FACET DISTINCT, and is runtime-tested on the current Manticore lane."
 
 helper:
   core_show:

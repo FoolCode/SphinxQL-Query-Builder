@@ -61,6 +61,20 @@ Add ``BY``:
         ->facet(['gid', 'title', 'content'])
         ->by('gid');
 
+Count unique values of another attribute in each group (Manticore, ``FACET ... DISTINCT``):
+
+.. code-block:: php
+
+    $facet = (new Facet($conn))
+        ->facet(['brand_id'])
+        ->distinct('property_id');
+
+    // FACET brand_id DISTINCT property_id
+    // facet rows: brand_id, count(distinct property_id), count(*)
+
+``distinct()`` takes a single attribute. If a query has several facets that use
+``distinct()``, Manticore requires them all to use the same attribute.
+
 Sort by expression:
 
 .. code-block:: php
@@ -87,3 +101,4 @@ Validation Notes
 - invalid order directions
 - invalid ``limit()`` / ``offset()``
 - ``facetFunction()`` without parameters
+- empty ``distinct()`` column

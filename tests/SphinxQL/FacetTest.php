@@ -149,6 +149,34 @@ class FacetTest  extends \PHPUnit\Framework\TestCase
         $this->assertEquals('FACET gid, title ORDER BY COUNT(*) DESC LIMIT 5, 5', $facet);
     }
 
+    public function testDistinct(): void
+    {
+        $facet = $this->createFacet()
+            ->facet(array('gid'))
+            ->distinct('id')
+            ->getFacet();
+
+        $this->assertSame('FACET gid DISTINCT id', $facet);
+
+        // Manticore's order: FACET ... [BY ...] [DISTINCT ...] [ORDER BY ...] [LIMIT ...]
+        $facet = $this->createFacet()
+            ->facet(array('gid', 'title'))
+            ->by('gid')
+            ->distinct(' id ')
+            ->orderByFunction('COUNT', '*', 'DESC')
+            ->limit(5, 5)
+            ->getFacet();
+
+        $this->assertSame('FACET gid, title BY gid DISTINCT id ORDER BY COUNT(*) DESC LIMIT 5, 5', $facet);
+    }
+
+    public function testDistinctRequiresAColumn(): void
+    {
+        $this->expectException(Foolz\SphinxQL\Exception\SphinxQLException::class);
+        $this->expectExceptionMessage('distinct() column must be a non-empty string.');
+        $this->createFacet()->facet(array('gid'))->distinct(' ');
+    }
+
     public function testFacetRequiresColumns()
     {
         $this->expectException(Foolz\SphinxQL\Exception\SphinxQLException::class);

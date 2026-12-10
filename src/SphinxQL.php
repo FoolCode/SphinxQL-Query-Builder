@@ -585,9 +585,13 @@ class SphinxQL
 
                 if (!$hasPositiveContext) {
                     if ($isBuilder) {
-                        $trimmedBuilder = ltrim($pre);
-                        if ($trimmedBuilder !== '' && $trimmedBuilder[0] !== '-' && $trimmedBuilder[0] !== '!'
-                            && preg_match('/[\p{L}\p{N}]/u', $trimmedBuilder) === 1
+                        $builderBody = (string) preg_replace(
+                            '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
+                            '',
+                            ltrim($pre)
+                        );
+                        if ($builderBody !== '' && $builderBody[0] !== '-' && $builderBody[0] !== '!'
+                            && preg_match('/[\p{L}\p{N}]/u', $builderBody) === 1
                         ) {
                             $hasPositiveContext = true;
                         }
@@ -601,12 +605,18 @@ class SphinxQL
                         }
                     } elseif (!$this->isTermlessMatchValue($match['value'])) {
                         if ($match['value'] instanceof Expression) {
-                            $trimmedExpr = ltrim($match['value']->value());
-                            if ($trimmedExpr !== '' && $trimmedExpr[0] !== '-' && $trimmedExpr[0] !== '!') {
+                            $exprBody = (string) preg_replace(
+                                '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
+                                '',
+                                ltrim($match['value']->value())
+                            );
+                            if ($exprBody !== '' && $exprBody[0] !== '-' && $exprBody[0] !== '!'
+                                && preg_match('/[\p{L}\p{N}]/u', $exprBody) === 1
+                            ) {
                                 $hasPositiveContext = true;
                             }
                         } elseif ($mode === true) {
-                            $trimmedHalf = ltrim(is_scalar($match['value']) ? (string) $match['value'] : '');
+                            $trimmedHalf = ltrim($this->scrubMatchString(is_scalar($match['value']) ? (string) $match['value'] : ''));
                             if ($trimmedHalf !== '' && $trimmedHalf[0] !== '-') {
                                 $hasPositiveContext = true;
                             }
@@ -647,6 +657,8 @@ class SphinxQL
                     } else {
                         $pre .= $compiledValue;
                     }
+                } elseif ($fieldLimited && $value instanceof Expression && trim($value->value()) === '') {
+                    $pre .= '""';
                 } elseif ($fieldLimited && $this->isTermlessMatchValue($value)) {
                     // A field-limited group with nothing to search for, such as `(@title ####)`
                     // or `(@title )`, is a syntax error in Sphinx and Manticore. As a phrase it
@@ -1965,12 +1977,30 @@ class SphinxQL
             return $string->value();
         }
 
-        return mb_strtolower(str_replace(array_keys($this->escape_full_chars), array_values($this->escape_full_chars), $string), 'utf8');
+        $clean = $this->scrubMatchString((string) $string);
+
+        return mb_strtolower(strtr($clean, $this->escape_full_chars), 'utf8');
+    }
+
+    /**
+     * Scrubs NUL bytes and invalid UTF-8 byte sequences so PCRE `/u` patterns cannot fail or return null.
+     */
+    private function scrubMatchString(string $string): string
+    {
+        if (strpos($string, "\x00") !== false) {
+            $string = str_replace("\x00", '', $string);
+        }
+
+        if (preg_match('//u', $string) !== 1) {
+            $string = mb_scrub($string, 'UTF-8');
+        }
+
+        return $string;
     }
 
     /**
      * Tells whether a MATCH() value has no letter or digit, so it cannot contain a search term.
-     * Expressions are passed through as written, and invalid UTF-8 is left to the escapers.
+     * Expressions are passed through as written.
      *
      * @param mixed $value
      *
@@ -1986,7 +2016,9 @@ class SphinxQL
             return false;
         }
 
-        return preg_match('/[\p{L}\p{N}]/u', (string) $value) === 0;
+        $clean = $this->scrubMatchString((string) $value);
+
+        return preg_match('/[\p{L}\p{N}]/u', $clean) !== 1;
     }
 
     /**
@@ -2027,7 +2059,8 @@ class SphinxQL
             return $string->value();
         }
 
-        $string = str_replace(array_keys($this->escape_half_chars), array_values($this->escape_half_chars), $string);
+        $string = $this->scrubMatchString((string) $string);
+        $string = strtr($string, $this->escape_half_chars);
 
         // this manages to lower the error rate by a lot
         if (!isset($this->escape_half_chars['"']) && mb_substr_count($string, '"', 'utf8') % 2 !== 0) {
@@ -2059,7 +2092,7 @@ class SphinxQL
 
         if (!$pipePreEscaped) {
             $string = (string) preg_replace('/^(\s*(?:\\\\.\s*)*)\|/u', '\1\|', $string);
-            $string = (string) preg_replace('/(?<!\\\\)\|\s*$/u', '\|', $string);
+            $string = (string) preg_replace('/((?<!\\\\)(?:\\\\\\\\)*)\|\s*$/u', '\1\|', $string);
         }
 
         return mb_strtolower($string, 'utf8');

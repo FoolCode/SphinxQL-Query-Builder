@@ -101,3 +101,12 @@ End-user search syntax does not need to mirror Sphinx's internal operators 1:1:
         ->match('content', $userQuery, $parser)
         ->execute()
         ->getStored();
+
+Input and Complexity Limits
+---------------------------
+
+``MatchParser`` enforces linear-time ``O(n)`` parsing and built-in bounds against oversized or deeply nested untrusted queries (pass ``0`` to disable a byte/token limit, or ``0`` to ``setMaxNestingDepth()`` to disable grouping):
+
+- ``setMaxLength(int $bytes)`` — Maximum UTF-8 byte length before character-safe truncation (default: ``16384``).
+- ``setMaxTokens(int $maxTokens)`` — Maximum number of search term/phrase tokens parsed (default: ``256``).
+- ``setMaxNestingDepth(int $depth)`` — Maximum parenthesis grouping depth; deeper parentheses are escaped as literals (default: ``32``).

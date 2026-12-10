@@ -730,6 +730,9 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
         $this->assertSame('a\-b\-c\-d', $this->createSphinxQL()->halfEscapeMatch('a-b-c-d'));
         $this->assertSame('\|foo', $this->createSphinxQL()->halfEscapeMatch('|foo'));
         $this->assertSame('\|', $this->createSphinxQL()->halfEscapeMatch('|'));
+        $this->assertSame('foo\\\\\|', $this->createSphinxQL()->halfEscapeMatch('foo\|'));
+        $this->assertNotSame('', $this->createSphinxQL()->halfEscapeMatch("foo\xFF-bar"));
+        $this->assertSame('foo\-bar', $this->createSphinxQL()->halfEscapeMatch("foo\x00-bar"));
     }
 
     /**
@@ -748,6 +751,10 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
 
         $sphinxql->setHalfEscapeChars(array('|'));
         $this->assertSame('this maybe that^32 and \| hi', $sphinxql->halfEscapeMatch($match));
+
+        // Putting `\\` after `)` or `@` must not re-escape backslashes introduced by earlier characters.
+        $reordered = $this->createSphinxQL()->setFullEscapeChars(array('@', ')', '\\'));
+        $this->assertSame('foo\\\\\\)\\@secret', $reordered->escapeMatch('foo\)@secret'));
     }
 
     public function testOption()

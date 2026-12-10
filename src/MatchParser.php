@@ -105,6 +105,12 @@ class MatchParser
 
     private bool $lowercase = true;
 
+    private int $maxLength = 16384;
+
+    private int $maxTokens = 256;
+
+    private int $maxNestingDepth = 32;
+
     /**
      * @var array<string,string>
      */
@@ -283,6 +289,7 @@ class MatchParser
 
     /**
      * Sets the special characters to escape inside literal terms and phrases.
+     * Whenever at least one character is configured for backslash-escaping, `\` itself is also escaped.
      *
      * @param array<int,string> $chars
      */
@@ -294,17 +301,91 @@ class MatchParser
                 $compiled[$char] = '\\'.$char;
             }
         }
+        if ($compiled !== array() && !isset($compiled['\\'])) {
+            $compiled['\\'] = '\\\\';
+        }
         $this->escapeChars = $compiled;
 
         return $this;
     }
 
     /**
+     * Sets the maximum input byte length accepted before UTF-8-safe truncation (0 disables the limit).
+     *
+     * @throws SphinxQLException
+     */
+    public function setMaxLength(int $bytes): self
+    {
+        if ($bytes < 0) {
+            throw new SphinxQLException('setMaxLength() expects a non-negative integer.');
+        }
+
+        $this->maxLength = $bytes;
+
+        return $this;
+    }
+
+    public function getMaxLength(): int
+    {
+        return $this->maxLength;
+    }
+
+    /**
+     * Sets the maximum number of search term/phrase tokens parsed from a query (0 disables the limit).
+     *
+     * @throws SphinxQLException
+     */
+    public function setMaxTokens(int $maxTokens): self
+    {
+        if ($maxTokens < 0) {
+            throw new SphinxQLException('setMaxTokens() expects a non-negative integer.');
+        }
+
+        $this->maxTokens = $maxTokens;
+
+        return $this;
+    }
+
+    public function getMaxTokens(): int
+    {
+        return $this->maxTokens;
+    }
+
+    /**
+     * Sets the maximum parenthesis grouping depth; deeper parentheses are escaped as literals (0 disables grouping).
+     *
+     * @throws SphinxQLException
+     */
+    public function setMaxNestingDepth(int $depth): self
+    {
+        if ($depth < 0) {
+            throw new SphinxQLException('setMaxNestingDepth() expects a non-negative integer.');
+        }
+
+        $this->maxNestingDepth = $depth;
+
+        return $this;
+    }
+
+    public function getMaxNestingDepth(): int
+    {
+        return $this->maxNestingDepth;
+    }
+
+    /**
      * Parses an end-user search string and wraps the compiled expression in an Expression object.
+     * When the input contains no searchable terms, returns `Expression('""')` so it remains valid inside
+     * field-limited `SphinxQL::match()` and `MatchBuilder::match()` clauses.
      */
     public function parse(string|Expression|null $query, ?bool $allowNotOnly = null): Expression
     {
-        return new Expression($this->compile($query, $allowNotOnly));
+        if ($query instanceof Expression) {
+            return $query;
+        }
+
+        $compiled = $this->compile($query, $allowNotOnly);
+
+        return new Expression($compiled !== '' ? $compiled : '""');
     }
 
     /**
@@ -381,11 +462,19 @@ class MatchParser
 
     private function scrubUtf8(string $input): string
     {
-        if (preg_match('//u', $input) === 1) {
-            return $input;
+        if (strpos($input, "\x00") !== false) {
+            $input = str_replace("\x00", '', $input);
         }
 
-        return mb_scrub($input, 'UTF-8');
+        if (preg_match('//u', $input) !== 1) {
+            $input = mb_scrub($input, 'UTF-8');
+        }
+
+        if ($this->maxLength > 0 && strlen($input) > $this->maxLength) {
+            $input = mb_strcut($input, 0, $this->maxLength, 'UTF-8');
+        }
+
+        return $input;
     }
 
     /**
@@ -429,13 +518,16 @@ class MatchParser
     }
 
     /**
-     * Pre-scans the input to locate balanced grouping parentheses at valid token boundaries.
+     * Pre-scans the input to locate balanced grouping parentheses at valid token boundaries,
+     * capped at `$this->maxNestingDepth` in O(n) time.
+     *
+     * @param array<int,string> $binarySymbols
      *
      * @return array<int,bool> Byte offsets of matched '(' and ')' characters
      */
-    private function findMatchedParentheses(string $input): array
+    private function findMatchedParentheses(string $input, array $binarySymbols, int|false $lastQuotePos): array
     {
-        if (!$this->hasFlag(self::GROUPING)) {
+        if (!$this->hasFlag(self::GROUPING) || $this->maxNestingDepth === 0) {
             return array();
         }
 
@@ -450,7 +542,7 @@ class MatchParser
             $ch = $input[$i];
 
             if ($phrasesEnabled && $ch === '"') {
-                $i = $this->scanPhraseEnd($input, $i);
+                $i = $this->scanPhraseEnd($input, $i, $lastQuotePos);
                 continue;
             }
 
@@ -470,13 +562,24 @@ class MatchParser
 
         ksort($candidatePairs);
         $matched = array();
+        /** @var array<int,int> $activeCloses */
+        $activeCloses = array();
 
         foreach ($candidatePairs as $openPos => $closePos) {
-            if ($this->isValidOpenParenBoundary($input, $openPos, $matched)
-                && $this->isValidCloseParenBoundary($input, $closePos, $candidatePairs)
+            while ($activeCloses !== array() && end($activeCloses) < $openPos) {
+                array_pop($activeCloses);
+            }
+
+            if (count($activeCloses) >= $this->maxNestingDepth) {
+                continue;
+            }
+
+            if ($this->isValidOpenParenBoundary($input, $openPos, $matched, $binarySymbols)
+                && $this->isValidCloseParenBoundary($input, $closePos, $matched, $binarySymbols)
             ) {
                 $matched[$openPos] = true;
                 $matched[$closePos] = true;
+                $activeCloses[] = $closePos;
             }
         }
 
@@ -484,20 +587,21 @@ class MatchParser
     }
 
     /**
-     * @param array<int,bool> $matchedOpen
+     * @param array<int,bool>   $matched
+     * @param array<int,string> $binarySymbols
      */
-    private function isValidOpenParenBoundary(string $input, int $openPos, array $matchedOpen): bool
+    private function isValidOpenParenBoundary(string $input, int $openPos, array $matched, array $binarySymbols): bool
     {
         if ($openPos === 0) {
             return true;
         }
 
         $prev = $input[$openPos - 1];
-        if ($this->isAsciiWhitespace($prev) || isset($matchedOpen[$openPos - 1])) {
+        if ($this->isAsciiWhitespace($prev) || isset($matched[$openPos - 1])) {
             return true;
         }
 
-        if ($this->endsWithAnyOperatorAt($input, $openPos, $this->activeBinarySymbolTokens())) {
+        if ($this->endsWithAnyOperatorAt($input, $openPos, $binarySymbols)) {
             return true;
         }
 
@@ -508,8 +612,8 @@ class MatchParser
                     $beforePrefix = $openPos - $pLen;
                     if ($beforePrefix === 0
                         || $this->isAsciiWhitespace($input[$beforePrefix - 1])
-                        || isset($matchedOpen[$beforePrefix - 1])
-                        || $this->endsWithAnyOperatorAt($input, $beforePrefix, $this->activeBinarySymbolTokens())
+                        || isset($matched[$beforePrefix - 1])
+                        || $this->endsWithAnyOperatorAt($input, $beforePrefix, $binarySymbols)
                     ) {
                         return true;
                     }
@@ -521,9 +625,10 @@ class MatchParser
     }
 
     /**
-     * @param array<int,int> $candidatePairs
+     * @param array<int,bool>   $matched
+     * @param array<int,string> $binarySymbols
      */
-    private function isValidCloseParenBoundary(string $input, int $closePos, array $candidatePairs): bool
+    private function isValidCloseParenBoundary(string $input, int $closePos, array $matched, array $binarySymbols): bool
     {
         $nextPos = $closePos + 1;
         $len = strlen($input);
@@ -532,11 +637,11 @@ class MatchParser
         }
 
         $next = $input[$nextPos];
-        if ($this->isAsciiWhitespace($next) || in_array($nextPos, $candidatePairs, true)) {
+        if ($this->isAsciiWhitespace($next) || isset($matched[$nextPos])) {
             return true;
         }
 
-        if ($this->matchAnyAt($input, $nextPos, $this->activeBinarySymbolTokens()) !== null) {
+        if ($this->matchAnyAt($input, $nextPos, $binarySymbols) !== null) {
             return true;
         }
 
@@ -546,7 +651,7 @@ class MatchParser
     /**
      * Given the index of an opening '"', returns the byte offset immediately after the phrase closes.
      */
-    private function scanPhraseEnd(string $input, int $openQuotePos): int
+    private function scanPhraseEnd(string $input, int $openQuotePos, int|false $lastQuotePos): int
     {
         $len = strlen($input);
         $i = $openQuotePos + 1;
@@ -556,7 +661,7 @@ class MatchParser
             if ($ch === '\\' && $i + 1 < $len && ($input[$i + 1] === '"' || $input[$i + 1] === '\\')) {
                 if ($input[$i + 1] === '"') {
                     // Only treat \" as an escaped quote inside the phrase if another closing " exists later.
-                    if (strpos($input, '"', $i + 2) !== false) {
+                    if ($lastQuotePos !== false && $lastQuotePos >= $i + 2) {
                         $i += 2;
                         continue;
                     }
@@ -664,18 +769,26 @@ class MatchParser
     private function tokenize(string $input): array
     {
         $len = strlen($input);
-        $matchedParens = $this->findMatchedParentheses($input);
+        $binarySymbols = $this->activeBinarySymbolTokens();
         $phrasesEnabled = $this->hasFlag(self::PHRASES);
+        $lastQuotePos = $phrasesEnabled ? strrpos($input, '"') : false;
+        $matchedParens = $this->findMatchedParentheses($input, $binarySymbols, $lastQuotePos);
         $orEnabled = $this->hasFlag(self::OR);
         $negationEnabled = $this->hasFlag(self::NEGATION);
         $exactEnabled = $this->hasFlag(self::EXACT);
         $wordOperatorsEnabled = $this->hasFlag(self::WORD_OPERATORS);
+        $maxTokens = $this->maxTokens;
 
         $tokens = array();
+        $termCount = 0;
         $pos = 0;
         $justEmittedPrefixNot = false;
 
         while ($pos < $len) {
+            if ($maxTokens > 0 && $termCount >= $maxTokens) {
+                break;
+            }
+
             if (!$justEmittedPrefixNot) {
                 $pos = $this->skipWhitespace($input, $pos);
                 if ($pos >= $len) {
@@ -710,7 +823,7 @@ class MatchParser
                 }
 
                 if ($negationEnabled) {
-                    $notSym = $this->matchPrefixNegationAt($input, $pos, $matchedParens);
+                    $notSym = $this->matchPrefixNegationAt($input, $pos, $matchedParens, $binarySymbols);
                     if ($notSym !== null) {
                         $tokens[] = array(
                             'type' => self::TOK_NOT,
@@ -726,18 +839,20 @@ class MatchParser
             // Exact phrase modifier: ="exact phrase"
             if ($phrasesEnabled && $exactEnabled && $pos + 1 < $len && $input[$pos] === '=' && $input[$pos + 1] === '"') {
                 $pos++;
-                $phraseToken = $this->consumePhraseToken($input, $pos, true, $matchedParens);
+                $phraseToken = $this->consumePhraseToken($input, $pos, true, $matchedParens, $binarySymbols, $lastQuotePos);
                 if ($phraseToken !== null) {
                     $tokens[] = $phraseToken;
+                    $termCount++;
                 }
                 $justEmittedPrefixNot = false;
                 continue;
             }
 
             if ($phrasesEnabled && $input[$pos] === '"') {
-                $phraseToken = $this->consumePhraseToken($input, $pos, false, $matchedParens);
+                $phraseToken = $this->consumePhraseToken($input, $pos, false, $matchedParens, $binarySymbols, $lastQuotePos);
                 if ($phraseToken !== null) {
                     $tokens[] = $phraseToken;
+                    $termCount++;
                 }
                 $justEmittedPrefixNot = false;
                 continue;
@@ -785,9 +900,9 @@ class MatchParser
             $wordToken = $this->buildWordToken($rawWord);
             if ($wordToken !== null) {
                 $tokens[] = $wordToken;
+                $termCount++;
             } elseif ($justEmittedPrefixNot && $tokens !== array()) {
-                // Prefix negation before a stripped termless token (e.g. `-*`): drop the dangling prefix negation
-                // or turn `-` into a literal escaped prefix if needed.
+                // Prefix negation before a stripped termless token (e.g. `-*`): drop the dangling prefix negation.
                 $lastIdx = count($tokens) - 1;
                 if ($tokens[$lastIdx]['type'] === self::TOK_NOT && isset($tokens[$lastIdx]['prefix'])) {
                     array_pop($tokens);
@@ -804,12 +919,12 @@ class MatchParser
      * Checks whether a configured negation prefix applies at $pos (start of token, not repeated like `--`,
      * and immediately followed by an actual operand character).
      *
-     * @param array<int,bool> $matchedParens
+     * @param array<int,bool>   $matchedParens
+     * @param array<int,string> $binarySymbols
      */
-    private function matchPrefixNegationAt(string $input, int $pos, array $matchedParens): ?string
+    private function matchPrefixNegationAt(string $input, int $pos, array $matchedParens, array $binarySymbols): ?string
     {
         $len = strlen($input);
-        $binarySymbols = $this->activeBinarySymbolTokens();
 
         foreach ($this->notPrefixes as $prefix) {
             $pLen = strlen($prefix);
@@ -846,12 +961,19 @@ class MatchParser
     }
 
     /**
-     * @param array<int,bool> $matchedParens
+     * @param array<int,bool>   $matchedParens
+     * @param array<int,string> $binarySymbols
      *
      * @return TokenShape|null
      */
-    private function consumePhraseToken(string $input, int &$pos, bool $exact, array $matchedParens): ?array
-    {
+    private function consumePhraseToken(
+        string $input,
+        int &$pos,
+        bool $exact,
+        array $matchedParens,
+        array $binarySymbols,
+        int|false $lastQuotePos
+    ): ?array {
         $len = strlen($input);
         $i = $pos + 1;
         $rawContent = '';
@@ -860,7 +982,7 @@ class MatchParser
             $ch = $input[$i];
             if ($ch === '\\' && $i + 1 < $len && ($input[$i + 1] === '"' || $input[$i + 1] === '\\')) {
                 if ($input[$i + 1] === '"') {
-                    if (strpos($input, '"', $i + 2) !== false) {
+                    if ($lastQuotePos !== false && $lastQuotePos >= $i + 2) {
                         $rawContent .= '"';
                         $i += 2;
                         continue;
@@ -893,11 +1015,14 @@ class MatchParser
                 && preg_match('/\G~(\d+)/u', $input, $m, 0, $pos) === 1
             ) {
                 $afterMod = $pos + strlen($m[0]);
-                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens)) {
-                    $dist = (int) $m[1];
-                    if ($dist >= 1) {
-                        $proximity = $dist;
-                        $pos = $afterMod;
+                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
+                    $trimmedDigits = ltrim($m[1], '0');
+                    if ($trimmedDigits !== '' && strlen($trimmedDigits) <= 6) {
+                        $dist = (int) $trimmedDigits;
+                        if ($dist >= 1 && $dist <= 100000) {
+                            $proximity = $dist;
+                            $pos = $afterMod;
+                        }
                     }
                 }
             } elseif ($this->hasFlag(self::QUORUM)
@@ -905,19 +1030,31 @@ class MatchParser
                 && preg_match('/\G\/(\d+(?:\.\d+)?)/u', $input, $m, 0, $pos) === 1
             ) {
                 $afterMod = $pos + strlen($m[0]);
-                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens)) {
+                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
                     $rawThreshold = $m[1];
                     if (strpos($rawThreshold, '.') !== false) {
-                        $floatVal = (float) $rawThreshold;
-                        if ($floatVal > 0.0 && $floatVal <= 1.0) {
-                            $quorum = $rawThreshold;
-                            $pos = $afterMod;
+                        $parts = explode('.', $rawThreshold, 2);
+                        $intPart = ltrim($parts[0], '0');
+                        if (strlen($intPart) <= 1) {
+                            $floatVal = (float) $rawThreshold;
+                            // Sphinx and Manticore quantize quorum floats below ~0.01 to 0.000000 and reject them.
+                            if ($floatVal >= 0.01 && $floatVal <= 1.0) {
+                                $formatted = rtrim(sprintf('%.4F', $floatVal), '0');
+                                if (substr($formatted, -1) === '.') {
+                                    $formatted .= '0';
+                                }
+                                $quorum = $formatted;
+                                $pos = $afterMod;
+                            }
                         }
                     } else {
-                        $intVal = (int) $rawThreshold;
-                        if ($intVal >= 1) {
-                            $quorum = (string) $intVal;
-                            $pos = $afterMod;
+                        $trimmedDigits = ltrim($rawThreshold, '0');
+                        if ($trimmedDigits !== '' && strlen($trimmedDigits) <= 3) {
+                            $intVal = (int) $trimmedDigits;
+                            if ($intVal >= 1 && $intVal <= 255) {
+                                $quorum = (string) $intVal;
+                                $pos = $afterMod;
+                            }
                         }
                     }
                 }
@@ -949,9 +1086,10 @@ class MatchParser
     }
 
     /**
-     * @param array<int,bool> $matchedParens
+     * @param array<int,bool>   $matchedParens
+     * @param array<int,string> $binarySymbols
      */
-    private function isModifierEndBoundary(string $input, int $pos, array $matchedParens): bool
+    private function isModifierEndBoundary(string $input, int $pos, array $matchedParens, array $binarySymbols): bool
     {
         if ($pos >= strlen($input)) {
             return true;
@@ -965,7 +1103,7 @@ class MatchParser
             return true;
         }
 
-        if ($this->matchAnyAt($input, $pos, $this->activeBinarySymbolTokens()) !== null) {
+        if ($this->matchAnyAt($input, $pos, $binarySymbols) !== null) {
             return true;
         }
 
@@ -1023,12 +1161,14 @@ class MatchParser
         }
 
         // First pass (right-to-left): a KW_NOT must be followed by something that can start an operand.
+        $nextType = '';
+        $hadUnset = false;
         for ($i = $count - 1; $i >= 0; $i--) {
             if ($tokens[$i]['type'] !== self::TOK_KW_NOT) {
+                $nextType = $tokens[$i]['type'];
                 continue;
             }
 
-            $nextType = $i + 1 < $count ? $tokens[$i + 1]['type'] : '';
             $canStartOperand = in_array($nextType, array(
                 self::TOK_WORD,
                 self::TOK_PHRASE,
@@ -1039,21 +1179,46 @@ class MatchParser
 
             if ($canStartOperand) {
                 $tokens[$i] = array('type' => self::TOK_NOT, 'prefix' => null);
+                $nextType = self::TOK_NOT;
             } else {
                 $fallback = $this->buildWordToken($tokens[$i]['raw'] ?? '');
                 if ($fallback !== null) {
                     $tokens[$i] = $fallback;
+                    $nextType = $fallback['type'];
                 } else {
                     unset($tokens[$i]);
-                    $tokens = array_values($tokens);
-                    $count = count($tokens);
+                    $hadUnset = true;
                 }
             }
         }
 
-        // Second pass: KW_OR / KW_AND acts as an operator only when preceded by an operand (or an active
-        // chained keyword operator) and followed—possibly after chained KW_OR / KW_AND—by an operand start.
+        if ($hadUnset) {
+            $tokens = array_values($tokens);
+        }
+
+        // Precompute in O(n) whether each token is followed (past any chained KW_OR / KW_AND) by an operand start.
         $count = count($tokens);
+        if ($count === 0) {
+            return array();
+        }
+
+        $hasRightOperandAt = array_fill(0, $count, false);
+        $seenRightOperand = false;
+        for ($i = $count - 1; $i >= 0; $i--) {
+            $hasRightOperandAt[$i] = $seenRightOperand;
+            $lookType = $tokens[$i]['type'];
+            if ($lookType === self::TOK_KW_OR || $lookType === self::TOK_KW_AND) {
+                continue;
+            }
+            $seenRightOperand = in_array($lookType, array(
+                self::TOK_WORD,
+                self::TOK_PHRASE,
+                self::TOK_LPAREN,
+                self::TOK_NOT,
+            ), true);
+        }
+
+        // Second pass (left-to-right, O(n)): KW_OR / KW_AND acts as an operator only when bounded on both sides.
         $hasLeftOperand = false;
         for ($i = 0; $i < $count; $i++) {
             $type = $tokens[$i]['type'];
@@ -1072,22 +1237,7 @@ class MatchParser
                 continue;
             }
 
-            $hasRightOperand = false;
-            for ($j = $i + 1; $j < $count; $j++) {
-                $lookType = $tokens[$j]['type'];
-                if ($lookType === self::TOK_KW_OR || $lookType === self::TOK_KW_AND) {
-                    continue;
-                }
-                $hasRightOperand = in_array($lookType, array(
-                    self::TOK_WORD,
-                    self::TOK_PHRASE,
-                    self::TOK_LPAREN,
-                    self::TOK_NOT,
-                ), true);
-                break;
-            }
-
-            if ($hasLeftOperand && $hasRightOperand) {
+            if ($hasLeftOperand && $hasRightOperandAt[$i]) {
                 $tokens[$i] = array(
                     'type' => $type === self::TOK_KW_OR ? self::TOK_OR : self::TOK_AND,
                 );
@@ -1167,9 +1317,15 @@ class MatchParser
         }
 
         $isReservedKeyword = !$this->lowercase && in_array(strtoupper($core), self::RESERVED_OPERATORS, true);
+        if ($isReservedKeyword && ($fieldStart || $exact || $fieldEnd)) {
+            // Sphinx/Manticore lex exact uppercase MAYBE/SENTENCE/PARAGRAPH even after `^` or before `$`;
+            // lowercasing neutralizes the reserved operator token while keeping the modifier intact.
+            $core = strtolower($core);
+            $isReservedKeyword = false;
+        }
         $escapedCore = $this->escapeLiteral($core);
 
-        if ($isReservedKeyword && !$fieldStart && !$exact && !$fieldEnd) {
+        if ($isReservedKeyword) {
             return array(
                 'type' => self::TOK_PHRASE,
                 'text' => $escapedCore,
@@ -1231,7 +1387,7 @@ class MatchParser
             return $value;
         }
 
-        return str_replace(array_keys($this->escapeChars), array_values($this->escapeChars), $value);
+        return strtr($value, $this->escapeChars);
     }
 
     /**
@@ -1446,6 +1602,8 @@ class MatchParser
     }
 
     /**
+     * Parses unary negation iteratively so arbitrarily long chains of `NOT NOT ...` use O(1) call-stack depth.
+     *
      * @param array<int,TokenShape> $tokens
      *
      * @return array<string,mixed>|null
@@ -1457,22 +1615,27 @@ class MatchParser
             return null;
         }
 
-        if ($tokens[$index]['type'] === self::TOK_NOT) {
-            $prefix = $tokens[$index]['prefix'] ?? null;
+        /** @var array<int,string|null> $notPrefixes */
+        $notPrefixes = array();
+        while ($index < $count && $tokens[$index]['type'] === self::TOK_NOT) {
+            $notPrefixes[] = $tokens[$index]['prefix'] ?? null;
             $index++;
-            $operand = $this->parseUnaryExpression($tokens, $index);
-            if ($operand === null) {
-                return null;
-            }
+        }
 
+        $operand = $this->parsePrimaryExpression($tokens, $index);
+        if ($operand === null) {
+            return null;
+        }
+
+        if (count($notPrefixes) % 2 === 1) {
             return array(
                 'type' => 'not',
-                'prefix' => $prefix,
+                'prefix' => $notPrefixes[0],
                 'child' => $operand,
             );
         }
 
-        return $this->parsePrimaryExpression($tokens, $index);
+        return $operand;
     }
 
     /**

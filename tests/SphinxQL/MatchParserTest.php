@@ -225,22 +225,92 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
         $this->assertSame('(red shoes) | boots', $custom->compile('red und shoes oder boots'));
         $this->assertSame('(a b) | c', $custom->compile('a + b / c'));
 
-        // Preserving case still neutralizes Sphinx's reserved uppercase keyword operators.
-        $casePreserving = MatchParser::create(MatchParser::BASIC)->setLowercase(false);
+        // Preserving case still neutralizes Sphinx's reserved uppercase keyword operators (even with modifiers).
+        $casePreserving = MatchParser::create(MatchParser::EXTENDED)->setLowercase(false);
         $this->assertSame('Write a "SENTENCE" "MAYBE"', $casePreserving->compile('Write a SENTENCE MAYBE'));
+        $this->assertSame('^sentence sentence$ =sentence ^maybe$', $casePreserving->compile('^SENTENCE SENTENCE$ =SENTENCE ^MAYBE$'));
 
-        // Custom escape character set, Expression pass-through, null, and invalid UTF-8 scrubbing.
+        // Custom escape character set (order-independent and always escapes `\` to prevent backslash smuggling).
         $this->assertSame('raw|expr', $parser->compile(SphinxQL::expr('raw|expr')));
         $this->assertInstanceOf(Expression::class, $parser->parse('hello | world'));
         $this->assertSame('hello | world', $parser->parse('hello | world')->value());
+        $this->assertSame('""', $parser->parse('')->value());
+        $this->assertSame('""', $parser->parse('|||')->value());
         $this->assertSame('', $parser->compile(null));
         $this->assertNotSame('', $parser->compile("hello \xFF world"));
+        $this->assertSame('hello world', $parser->compile("hello\x00 world"));
 
         $customEscape = MatchParser::create(MatchParser::NONE)->setEscapeChars(array('^'));
         $this->assertSame('a\^b|c', $customEscape->compile('a^b|c'));
+        $this->assertSame('a\\\\\^b', $customEscape->compile('a\^b'));
+
+        $reorderedEscape = MatchParser::create(MatchParser::NONE)->setEscapeChars(array('@', ')', '\\'));
+        $this->assertSame('foo\\\\\\)\\@secret bar', $reorderedEscape->compile('foo\)@secret bar'));
 
         $this->expectException(SphinxQLException::class);
         $parser->setDefaultOperator('XOR');
+    }
+
+    public function testSecurityLimitsAndLinearComplexity(): void
+    {
+        // Deeply nested parentheses and long NOT/OR chains complete in linear time without stack overflow.
+        $unlimitedLength = MatchParser::create(MatchParser::EXTENDED)->setMaxLength(0)->setMaxTokens(0);
+        $this->assertSame(0, $unlimitedLength->getMaxLength());
+        $this->assertSame(0, $unlimitedLength->getMaxTokens());
+        $this->assertSame(32, $unlimitedLength->getMaxNestingDepth());
+
+        $deepParens = str_repeat('(', 2000).'alpha'.str_repeat(')', 2000);
+        $compiledDeep = $unlimitedLength->compile($deepParens);
+        $this->assertStringContainsString('alpha', $compiledDeep);
+
+        // Even count of chained NOTs cancels out; odd count produces a single negation in O(1) stack depth.
+        $evenNots = 'beta '.str_repeat('NOT ', 2000).'alpha';
+        $this->assertSame('beta alpha', $unlimitedLength->compile($evenNots));
+        $oddNots = 'beta '.str_repeat('NOT ', 2001).'alpha';
+        $this->assertSame('beta -alpha', $unlimitedLength->compile($oddNots));
+
+        // Former O(N^2) inputs: thousands of consecutive `OR` keywords and escaped quotes.
+        $manyOrs = 'alpha '.str_repeat('OR ', 3000);
+        $compiledManyOrs = $unlimitedLength->compile($manyOrs);
+        $this->assertStringStartsWith('alpha or', $compiledManyOrs);
+
+        $manyEscapedQuotes = '"alpha '.str_repeat('\\"', 2000);
+        $this->assertStringStartsWith('"alpha ', $unlimitedLength->compile($manyEscapedQuotes));
+
+        // Proximity & quorum overflow/underflow bounds fall back safely instead of causing 1064 errors.
+        $this->assertSame('"hello world" \~2147483647', $unlimitedLength->compile('"hello world"~2147483647'));
+        $this->assertSame('"hello world"~100000', $unlimitedLength->compile('"hello world"~100000'));
+        $this->assertSame('"hello world" \/2147483647', $unlimitedLength->compile('"hello world"/2147483647'));
+        $this->assertSame('"hello world" \/0.001', $unlimitedLength->compile('"hello world"/0.001'));
+        $this->assertSame('"hello world"/0.5', $unlimitedLength->compile('"hello world"/0.500000000000'));
+
+        // Max length UTF-8 boundary safety, max tokens cap, and max nesting depth cap.
+        $bounded = MatchParser::create(MatchParser::DEFAULT)
+            ->setMaxLength(9) // Cuts cleanly before splitting a multibyte UTF-8 sequence
+            ->setMaxTokens(2)
+            ->setMaxNestingDepth(1);
+        $this->assertSame(9, $bounded->getMaxLength());
+        $this->assertSame(2, $bounded->getMaxTokens());
+        $this->assertSame(1, $bounded->getMaxNestingDepth());
+
+        $utf8Cut = $bounded->compile('äääää');
+        $this->assertSame(1, preg_match('//u', $utf8Cut));
+        $this->assertSame('ääää', $utf8Cut);
+
+        $tokenCapped = MatchParser::create(MatchParser::DEFAULT)->setMaxTokens(2);
+        $this->assertSame('one two', $tokenCapped->compile('one two three four'));
+
+        $depthCapped = MatchParser::create(MatchParser::DEFAULT)->setMaxNestingDepth(1);
+        $this->assertSame('\(a | b\) | c', $depthCapped->compile('((a | b) | c)'));
+
+        foreach (array('setMaxLength', 'setMaxTokens', 'setMaxNestingDepth') as $setter) {
+            try {
+                MatchParser::create()->{$setter}(-1);
+                $this->fail($setter.'(-1) should throw SphinxQLException');
+            } catch (SphinxQLException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
     }
 
     public function testSphinxQLIntegrationAndLiveExecution(): void
@@ -311,7 +381,7 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
 
         $this->assertSame(array(4), $this->selectMatchingIds($proxQuery));
 
-        // Using MatchParser::parse() with MatchBuilder
+        // Using MatchParser::parse() with MatchBuilder (including empty/termless user input!)
         $mb = (new MatchBuilder($this->createSphinxQL()))
             ->field('title')
             ->match($prefixParser->parse('alpha* NOT soup'));
@@ -320,6 +390,59 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
             ->from(array('rt'))
             ->match($mb);
         $this->assertSame(array(1), $this->selectMatchingIds($mbQuery));
+
+        $emptyParsedQuery = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('title', $prefixParser->parse('|||'));
+        $this->assertSame(array(), $this->selectMatchingIds($emptyParsedQuery));
+
+        $emptyMb = (new MatchBuilder($this->createSphinxQL()))
+            ->field('title')
+            ->match($prefixParser->parse(''));
+        $emptyMbQuery = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match($emptyMb);
+        $this->assertSame(array(), $this->selectMatchingIds($emptyMbQuery));
+
+        $emptyExprQuery = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('title', SphinxQL::expr(''));
+        $this->assertSame(array(), $this->selectMatchingIds($emptyExprQuery));
+
+        // Negative-only MatchBuilder clause (`@content -spam`) must not falsely anchor another negative-only clause.
+        $negBuilderAndParser = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match(static function (MatchBuilder $m): void {
+                $m->field('content')->not('spam');
+            })
+            ->match('title', '-spoiler', MatchParser::DEFAULT);
+        $this->assertSame(
+            "SELECT id FROM rt WHERE MATCH('(@content -spam) (@title \\\\-spoiler)')",
+            $negBuilderAndParser->compile()->getCompiled()
+        );
+
+        // Invalid UTF-8 & trailing `\|` in deprecated halfEscapeMatch() / escapeMatch() never produce broken SQL.
+        $badUtf8Half = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('title', "alpha\xFF", true);
+        $this->assertIsArray($badUtf8Half->execute()->getStored());
+
+        $badUtf8Termless = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('title', "\xFF", false);
+        $this->assertSame(array(), $this->selectMatchingIds($badUtf8Termless));
+
+        $trailingEscapedSlashPipe = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('title', 'alpha\|', true);
+        $this->assertIsArray($trailingEscapedSlashPipe->execute()->getStored());
 
         // Manticore `OPTION not_terms_only_allowed = 1` enables real standalone negative-only queries automatically.
         $notOnlySupported = TestUtil::supportsCommand(
@@ -376,18 +499,20 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
             'leading OR' => array('OR Portland'),
             'trailing NOT' => array('alpha NOT'),
             'reserved sphinx keywords uppercase' => array('WRITE A SENTENCE MAYBE NEAR/3 PARAGRAPH ZONE:(h1)'),
-            'invalid proximity zero' => array('"hello world"~0 "hello world"~'),
-            'invalid quorum bounds' => array('"hello world"/0 "hello world"/0.0 "hello world"/1.5 "hello world"/'),
-            'bare modifiers' => array('= ^ $ ^= ^$ =$ =""'),
-            'field injection attempt' => array('@nosuchfield @!(title,content) @@relaxed foo@bar.com'),
+            'reserved keywords with position modifiers' => array('^SENTENCE SENTENCE$ =SENTENCE ^MAYBE$ ^PARAGRAPH$'),
+            'invalid proximity zero and overflow' => array('"hello world"~0 "hello world"~ "hello world"~2147483647 "hello world"~999999999999'),
+            'invalid quorum bounds and overflow' => array('"hello world"/0 "hello world"/0.0 "hello world"/0.001 "hello world"/1.5 "hello world"/2147483647 "hello world"/0.500000000000'),
+            'bare modifiers and punctuation modifiers' => array('= ^ $ ^= ^$ =$ ="" ^---a a---$ =---a'),
+            'field breakout and injection attempt' => array('foo) (@content hello @nosuchfield @!(title,content) @@relaxed foo\)@content'),
             'slashes and urls' => array('https://example.com/a/b?x=1&y=2 2026/12/10'),
-            'backslashes' => array('C:\\Users\\test\\ value\\'),
+            'backslashes and nul bytes' => array("C:\\Users\\test\\ value\\ foo\\| a\x00b \xFF"),
+            'deep nesting' => array(str_repeat('(', 100).'alpha'.str_repeat(')', 100)),
         );
     }
 
     /**
-     * Executes every adversarial user string against the live search daemon under NONE, BASIC, DEFAULT, and EXTENDED
-     * presets (both field-limited and all-fields) to guarantee zero 1064 syntax/query errors on any engine.
+     * Executes every adversarial user string against the live search daemon under NONE, BASIC, DEFAULT, EXTENDED,
+     * and case-preserving EXTENDED presets (both field-limited and all-fields) to guarantee zero 1064 errors.
      *
      * @dataProvider adversarialInputProvider
      */
@@ -395,24 +520,26 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
     {
         $this->seedRt();
 
-        $presets = array(
+        /** @var array<int,int|MatchParser> $modes */
+        $modes = array(
             MatchParser::NONE,
             MatchParser::BASIC,
             MatchParser::DEFAULT,
             MatchParser::EXTENDED,
+            MatchParser::create(MatchParser::EXTENDED)->setLowercase(false),
         );
 
-        foreach ($presets as $flags) {
+        foreach ($modes as $mode) {
             $fieldQuery = $this->createSphinxQL()
                 ->select(array('id'))
                 ->from(array('rt'))
-                ->match('title', $userInput, $flags);
+                ->match('title', $userInput, $mode);
             $this->assertIsArray($fieldQuery->execute()->getStored());
 
             $allFieldsQuery = $this->createSphinxQL()
                 ->select(array('id'))
                 ->from(array('rt'))
-                ->match('*', $userInput, $flags);
+                ->match('*', $userInput, $mode);
             $this->assertIsArray($allFieldsQuery->execute()->getStored());
         }
     }

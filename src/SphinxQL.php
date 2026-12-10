@@ -580,7 +580,7 @@ class SphinxQL
                 if ($mode instanceof MatchParser) {
                     $parser = $mode;
                 } elseif (is_int($mode)) {
-                    $parser = (new MatchParser($mode))->setEscapeChars(array_keys($this->escape_full_chars));
+                    $parser = (new MatchParser($mode))->addEscapeChars(array_keys($this->escape_full_chars));
                 }
 
                 if (!$hasPositiveContext) {
@@ -2032,7 +2032,7 @@ class SphinxQL
     public function parseMatch(string|Expression|null $string, int|MatchParser $parser = MatchParser::DEFAULT): string
     {
         if (is_int($parser)) {
-            $parser = (new MatchParser($parser))->setEscapeChars(array_keys($this->escape_full_chars));
+            $parser = (new MatchParser($parser))->addEscapeChars(array_keys($this->escape_full_chars));
         }
 
         return $parser->compile($string);

@@ -199,9 +199,12 @@ class MatchParser
      * Sets symbol tokens recognized as alternation when MatchParser::OR is enabled (default: ['|']).
      *
      * @param array<int,string> $tokens
+     *
+     * @throws SphinxQLException
      */
     public function setOrTokens(array $tokens): self
     {
+        $this->validateOperatorSymbols($tokens, 'setOrTokens');
         $this->orTokens = $this->normalizeSymbolList($tokens);
 
         return $this;
@@ -211,9 +214,12 @@ class MatchParser
      * Sets symbol tokens recognized as explicit conjunction (default: []).
      *
      * @param array<int,string> $tokens
+     *
+     * @throws SphinxQLException
      */
     public function setAndTokens(array $tokens): self
     {
+        $this->validateOperatorSymbols($tokens, 'setAndTokens');
         $this->andTokens = $this->normalizeSymbolList($tokens);
 
         return $this;
@@ -223,9 +229,12 @@ class MatchParser
      * Sets prefix symbols recognized as negation when MatchParser::NEGATION is enabled (default: ['-']).
      *
      * @param array<int,string> $prefixes
+     *
+     * @throws SphinxQLException
      */
     public function setNotPrefixes(array $prefixes): self
     {
+        $this->validateOperatorSymbols($prefixes, 'setNotPrefixes');
         $this->notPrefixes = $this->normalizeSymbolList($prefixes);
 
         return $this;
@@ -305,6 +314,25 @@ class MatchParser
             $compiled['\\'] = '\\\\';
         }
         $this->escapeChars = $compiled;
+
+        return $this;
+    }
+
+    /**
+     * Adds extra characters to escape inside literal terms and phrases without removing existing escape rules.
+     *
+     * @param array<int,string> $chars
+     */
+    public function addEscapeChars(array $chars): self
+    {
+        foreach ($chars as $char) {
+            if ($char !== '') {
+                $this->escapeChars[$char] = '\\'.$char;
+            }
+        }
+        if ($this->escapeChars !== array() && !isset($this->escapeChars['\\'])) {
+            $this->escapeChars['\\'] = '\\\\';
+        }
 
         return $this;
     }
@@ -447,6 +475,7 @@ class MatchParser
 
         $tokens = $this->tokenize($clean);
         $tokens = $this->resolveKeywordOperators($tokens);
+        $tokens = $this->enforceMaxTerms($tokens);
         if ($tokens === array()) {
             return null;
         }
@@ -475,6 +504,21 @@ class MatchParser
         }
 
         return $input;
+    }
+
+    /**
+     * @param array<int,string> $symbols
+     *
+     * @throws SphinxQLException
+     */
+    private function validateOperatorSymbols(array $symbols, string $method): void
+    {
+        foreach ($symbols as $symbol) {
+            $trimmed = trim($symbol);
+            if ($trimmed !== '' && strpbrk($trimmed, '()"') !== false) {
+                throw new SphinxQLException($method.'() symbols cannot contain "(", ")", or "\"". ');
+            }
+        }
     }
 
     /**
@@ -778,6 +822,7 @@ class MatchParser
         $exactEnabled = $this->hasFlag(self::EXACT);
         $wordOperatorsEnabled = $this->hasFlag(self::WORD_OPERATORS);
         $maxTokens = $this->maxTokens;
+        $maxRawTokens = $maxTokens > 0 ? $maxTokens * 8 : 0;
 
         $tokens = array();
         $termCount = 0;
@@ -785,7 +830,7 @@ class MatchParser
         $justEmittedPrefixNot = false;
 
         while ($pos < $len) {
-            if ($maxTokens > 0 && $termCount >= $maxTokens) {
+            if ($maxTokens > 0 && ($termCount >= $maxTokens || count($tokens) >= $maxRawTokens)) {
                 break;
             }
 
@@ -1253,6 +1298,38 @@ class MatchParser
         }
 
         return array_values($tokens);
+    }
+
+    /**
+     * Enforces `$this->maxTokens` after keyword-operator fallback resolution so inputs like `OR OR OR ...`
+     * cannot exceed the configured term limit when fallback keywords convert to words.
+     *
+     * @param array<int,TokenShape> $tokens
+     *
+     * @return array<int,TokenShape>
+     */
+    private function enforceMaxTerms(array $tokens): array
+    {
+        if ($this->maxTokens <= 0 || $tokens === array()) {
+            return $tokens;
+        }
+
+        $result = array();
+        $seenTerms = 0;
+        foreach ($tokens as $token) {
+            $type = $token['type'];
+            if ($type === self::TOK_WORD || $type === self::TOK_PHRASE) {
+                if ($seenTerms >= $this->maxTokens) {
+                    break;
+                }
+                $seenTerms++;
+            } elseif ($seenTerms >= $this->maxTokens) {
+                break;
+            }
+            $result[] = $token;
+        }
+
+        return $result;
     }
 
     /**
@@ -1993,6 +2070,6 @@ class MatchParser
 
         $core = is_string($node['core'] ?? null) ? $node['core'] : '';
 
-        return preg_match('/[\p{L}\p{N}][^\p{L}\p{N}*?%]+[\p{L}\p{N}]/u', $core) === 1;
+        return preg_match('/[\p{L}\p{N}_][^\p{L}\p{N}_*?%]+[\p{L}\p{N}_]/u', $core) === 1;
     }
 }

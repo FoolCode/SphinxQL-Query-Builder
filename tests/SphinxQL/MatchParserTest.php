@@ -85,6 +85,7 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
 
         $this->assertSame('#abg\-86685', $parser->compile('#abg-86685'));
         $this->assertSame('(#abg\-94643) | (#abg\-86685)', $parser->compile('#abg-94643|#abg-86685'));
+        $this->assertSame('foo_bar | baz_qux', $parser->compile('foo_bar | baz_qux'));
         $this->assertSame('state\-of\-the\-art', $parser->compile('state-of-the-art'));
         $this->assertSame('\-\-nodetach', $parser->compile('--nodetach'));
 
@@ -299,6 +300,10 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
 
         $tokenCapped = MatchParser::create(MatchParser::DEFAULT)->setMaxTokens(2);
         $this->assertSame('one two', $tokenCapped->compile('one two three four'));
+        $this->assertSame('one | two', $tokenCapped->compile('one OR two OR three'));
+        // Fallback word operators (e.g. `OR OR ...`) and pure operator floods also respect `maxTokens`.
+        $this->assertSame('or or', $tokenCapped->compile(str_repeat('OR ', 300)));
+        $this->assertSame('', $tokenCapped->setMaxLength(0)->compile(str_repeat('| ', 5000)));
 
         $depthCapped = MatchParser::create(MatchParser::DEFAULT)->setMaxNestingDepth(1);
         $this->assertSame('\(a | b\) | c', $depthCapped->compile('((a | b) | c)'));
@@ -311,6 +316,25 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
                 $this->assertNotEmpty($e->getMessage());
             }
         }
+
+        foreach (array(
+            array('setOrTokens', '('),
+            array('setAndTokens', ')'),
+            array('setNotPrefixes', '"'),
+        ) as $invalidSymbolCase) {
+            try {
+                MatchParser::create()->{$invalidSymbolCase[0]}(array($invalidSymbolCase[1]));
+                $this->fail($invalidSymbolCase[0].' should reject structural delimiter '.$invalidSymbolCase[1]);
+            } catch (SphinxQLException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+
+        // Customizing `SphinxQL::setFullEscapeChars()` merges onto MatchParser defaults rather than dropping `)` / `@`.
+        $sqReducedEscape = $this->createSphinxQL()->setFullEscapeChars(array('^'));
+        $this->assertSame('foo\) \(\@secret bar', $sqReducedEscape->parseMatch('foo) (@secret bar', MatchParser::DEFAULT));
+        $sqAddedEscape = $this->createSphinxQL()->setFullEscapeChars(array('~', ':'));
+        $this->assertSame('foo\:bar\) \(\@secret', $sqAddedEscape->parseMatch('foo:bar) (@secret', MatchParser::DEFAULT));
     }
 
     public function testSphinxQLIntegrationAndLiveExecution(): void

@@ -19,6 +19,7 @@ Practical documentation for building and executing SphinxQL/ManticoreQL queries 
    features/multi-query-builder
    features/facet
    features/match-builder
+   features/match-parser
    features/percolate
 
 .. toctree::

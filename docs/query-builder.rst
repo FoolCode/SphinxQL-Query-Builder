@@ -128,14 +128,16 @@ Array field list:
         ->execute()
         ->getStored();
 
-Half-escape mode (lets operators like ``|`` pass through):
+End-user search box parsing with ``MatchParser`` (replaces deprecated ``halfEscapeMatch()`` / ``$half = true``):
 
 .. code-block:: php
+
+    use Foolz\SphinxQL\MatchParser;
 
     $rows = (new SphinxQL($conn))
         ->select()
         ->from('rt')
-        ->match('content', 'directly | lazy', true)
+        ->match('content', 'directly | "lazy dog" -bored', MatchParser::DEFAULT)
         ->execute()
         ->getStored();
 

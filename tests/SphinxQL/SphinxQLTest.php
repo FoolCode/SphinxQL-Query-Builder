@@ -721,6 +721,15 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
         $this->assertSame('this \- not -that | hi \-', $this->createSphinxQL()->halfEscapeMatch('this -- not -that | | hi -'));
         $this->assertSame('stärkergradig | mb', $this->createSphinxQL()->halfEscapeMatch('stärkergradig | mb'));
         $this->assertSame('"unmatched quotes"', $this->createSphinxQL()->halfEscapeMatch('"unmatched quotes'));
+        // Issue #231: mid-token hyphens and hyphens on the right-hand side of `|` cannot act as negation operators.
+        $this->assertSame('#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('#abg-86685'));
+        $this->assertSame('#abg\-94643|#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('#abg-94643|#abg-86685'));
+        $this->assertSame('-#abg\-94643', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643'));
+        $this->assertSame('-#abg\-94643|\-#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643|-#abg-86685'));
+        $this->assertSame('-#abg\-94643 | \-#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643 | -#abg-86685'));
+        $this->assertSame('a\-b\-c\-d', $this->createSphinxQL()->halfEscapeMatch('a-b-c-d'));
+        $this->assertSame('\|foo', $this->createSphinxQL()->halfEscapeMatch('|foo'));
+        $this->assertSame('\|', $this->createSphinxQL()->halfEscapeMatch('|'));
     }
 
     /**

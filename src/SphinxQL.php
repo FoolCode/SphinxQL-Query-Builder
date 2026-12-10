@@ -205,7 +205,9 @@ class SphinxQL
     );
 
     /**
-     * An array of escaped characters for fullEscapeMatch()
+     * An array of escaped characters for halfEscapeMatch()
+     *
+     * @deprecated Use MatchParser instead.
      * @var array
      */
     protected array $escape_half_chars = array(
@@ -547,16 +549,22 @@ class SphinxQL
             $query .= 'WHERE MATCH(';
 
             $matched = array();
+            $prepared = array();
+            $hasPositiveContext = $this->hasNotTermsOnlyOption();
 
             foreach ($this->match as $match) {
                 $pre = '';
                 $fieldLimited = false;
+                $isBuilder = false;
+
                 if ($match['column'] instanceof \Closure) {
                     $sub = new MatchBuilder($this);
                     call_user_func($match['column'], $sub);
                     $pre .= $sub->compile()->getCompiled();
+                    $isBuilder = true;
                 } elseif ($match['column'] instanceof MatchBuilder) {
                     $pre .= $match['column']->compile()->getCompiled();
+                    $isBuilder = true;
                 } elseif (empty($match['column'])) {
                     $pre .= '';
                 } elseif (is_array($match['column'])) {
@@ -567,15 +575,87 @@ class SphinxQL
                     $fieldLimited = true;
                 }
 
-                if ($fieldLimited && $this->isTermlessMatchValue($match['value'])) {
+                $mode = $match['half'];
+                $parser = null;
+                if ($mode instanceof MatchParser) {
+                    $parser = $mode;
+                } elseif (is_int($mode)) {
+                    $parser = (new MatchParser($mode))->setEscapeChars(array_keys($this->escape_full_chars));
+                }
+
+                if (!$hasPositiveContext) {
+                    if ($isBuilder) {
+                        $trimmedBuilder = ltrim($pre);
+                        if ($trimmedBuilder !== '' && $trimmedBuilder[0] !== '-' && $trimmedBuilder[0] !== '!'
+                            && preg_match('/[\p{L}\p{N}]/u', $trimmedBuilder) === 1
+                        ) {
+                            $hasPositiveContext = true;
+                        }
+                    } elseif ($parser !== null) {
+                        $val = $match['value'];
+                        $parserInput = ($val instanceof Expression || $val === null)
+                            ? $val
+                            : (is_scalar($val) ? (string) $val : '');
+                        if ($parser->hasPositiveTerms($parserInput)) {
+                            $hasPositiveContext = true;
+                        }
+                    } elseif (!$this->isTermlessMatchValue($match['value'])) {
+                        if ($match['value'] instanceof Expression) {
+                            $trimmedExpr = ltrim($match['value']->value());
+                            if ($trimmedExpr !== '' && $trimmedExpr[0] !== '-' && $trimmedExpr[0] !== '!') {
+                                $hasPositiveContext = true;
+                            }
+                        } elseif ($mode === true) {
+                            $trimmedHalf = ltrim(is_scalar($match['value']) ? (string) $match['value'] : '');
+                            if ($trimmedHalf !== '' && $trimmedHalf[0] !== '-') {
+                                $hasPositiveContext = true;
+                            }
+                        } else {
+                            $hasPositiveContext = true;
+                        }
+                    }
+                }
+
+                $prepared[] = array(
+                    'pre' => $pre,
+                    'field_limited' => $fieldLimited,
+                    'value' => $match['value'],
+                    'mode' => $mode,
+                    'parser' => $parser,
+                );
+            }
+
+            foreach ($prepared as $item) {
+                $pre = $item['pre'];
+                $fieldLimited = $item['field_limited'];
+                $value = $item['value'];
+                $mode = $item['mode'];
+                $parser = $item['parser'];
+
+                if ($parser !== null) {
+                    $parserInput = ($value instanceof Expression || $value === null)
+                        ? $value
+                        : (is_scalar($value) ? (string) $value : '');
+                    $allowNotOnly = $parser->hasFlag(MatchParser::NOT_ONLY) || $hasPositiveContext;
+                    $compiledValue = $parser->compile($parserInput, $allowNotOnly);
+                    if ($compiledValue === '') {
+                        if ($fieldLimited) {
+                            $pre .= '""';
+                        }
+                    } elseif ($fieldLimited && !($value instanceof Expression) && $this->isTermlessMatchValue($compiledValue)) {
+                        $pre .= '"'.$compiledValue.'"';
+                    } else {
+                        $pre .= $compiledValue;
+                    }
+                } elseif ($fieldLimited && $this->isTermlessMatchValue($value)) {
                     // A field-limited group with nothing to search for, such as `(@title ####)`
                     // or `(@title )`, is a syntax error in Sphinx and Manticore. As a phrase it
                     // parses, and the engine treats it like any other token it does not index.
-                    $pre .= '"'.$this->escapeMatch($match['value']).'"';
-                } elseif ($match['half']) {
-                    $pre .= $this->halfEscapeMatch($match['value']);
+                    $pre .= '"'.$this->escapeMatch($value).'"';
+                } elseif ($mode === true) {
+                    $pre .= $this->halfEscapeMatch($value);
                 } else {
-                    $pre .= $this->escapeMatch($match['value']);
+                    $pre .= $this->escapeMatch($value);
                 }
 
                 if ($pre !== '') {
@@ -588,6 +668,25 @@ class SphinxQL
         }
 
         return $query;
+    }
+
+    /**
+     * Checks whether `OPTION not_terms_only_allowed = 1` is configured on this query.
+     */
+    private function hasNotTermsOnlyOption(): bool
+    {
+        $enabled = false;
+        foreach ($this->options as $option) {
+            if (isset($option['name']) && strtolower((string) $option['name']) === 'not_terms_only_allowed') {
+                $val = $option['value'] ?? null;
+                if ($val instanceof Expression) {
+                    $val = trim($val->value());
+                }
+                $enabled = $val === 1 || $val === '1' || $val === true;
+            }
+        }
+
+        return $enabled;
     }
 
     /**
@@ -1248,9 +1347,9 @@ class SphinxQL
     /**
      * MATCH clause (Sphinx-specific)
      *
-     * @param mixed  $column The column name (can be array, string, Closure, or MatchBuilder)
-     * @param string $value  The value
-     * @param bool   $half   Exclude ", |, - control characters from being escaped
+     * @param mixed                $column The column name (can be array, string, Closure, or MatchBuilder)
+     * @param mixed                $value  The value
+     * @param bool|int|MatchParser $half   MatchParser instance or bitmask flags; `false` for full escape; `true` (deprecated) for halfEscapeMatch()
      *
      * @return self
      */
@@ -1817,6 +1916,8 @@ class SphinxQL
     /**
      * Sets the characters used for halfEscapeMatch().
      *
+     * @deprecated Use MatchParser::setEscapeChars() instead.
+     *
      * @param array $array The array of characters to escape
      *
      * @return self
@@ -1889,16 +1990,39 @@ class SphinxQL
     }
 
     /**
+     * Parses an end-user search string into a valid extended MATCH() expression using MatchParser.
+     *
+     * @param string|Expression|null $string The end-user search string
+     * @param int|MatchParser        $parser Feature bitmask flags or a configured MatchParser instance
+     *
+     * @return string
+     */
+    public function parseMatch(string|Expression|null $string, int|MatchParser $parser = MatchParser::DEFAULT): string
+    {
+        if (is_int($parser)) {
+            $parser = (new MatchParser($parser))->setEscapeChars(array_keys($this->escape_full_chars));
+        }
+
+        return $parser->compile($string);
+    }
+
+    /**
      * Escapes the query for the MATCH() function
      * Allows some of the control characters to pass through for use with a search field: -, |, "
      * It also does some tricks to wrap/unwrap within " the string and prevents errors
      *
-     * @param string $string The string to escape for the MATCH
+     * @deprecated Use MatchParser (or pass MatchParser flags/instance to match() or parseMatch()) instead.
+     *
+     * @param string|Expression|null $string The string to escape for the MATCH
      *
      * @return string The escaped string
      */
     public function halfEscapeMatch($string): string
     {
+        if (is_null($string)) {
+            return '';
+        }
+
         if ($string instanceof Expression) {
             return $string->value();
         }
@@ -1906,22 +2030,39 @@ class SphinxQL
         $string = str_replace(array_keys($this->escape_half_chars), array_values($this->escape_half_chars), $string);
 
         // this manages to lower the error rate by a lot
-        if (mb_substr_count($string, '"', 'utf8') % 2 !== 0) {
+        if (!isset($this->escape_half_chars['"']) && mb_substr_count($string, '"', 'utf8') % 2 !== 0) {
             $string .= '"';
         }
 
-        $string = preg_replace('/-[\s-]*-/u', '-', $string);
+        $pipePreEscaped = isset($this->escape_half_chars['|']);
+        $dashPreEscaped = isset($this->escape_half_chars['-']);
 
-        $from_to_preg = array(
-            '/([-|])\s*$/u'        => '\\\\\1',
-            '/\|[\s|]*\|/u'        => '|',
-            '/(\S+)-(\S+)/u'       => '\1\-\2',
-            '/(\S+)\s+-\s+(\S+)/u' => '\1 \- \2',
-        );
+        if (!$pipePreEscaped) {
+            $string = (string) preg_replace('/\|[\s|]*\|/u', '|', $string);
+        }
 
-        $string = mb_strtolower(preg_replace(array_keys($from_to_preg), array_values($from_to_preg), $string), 'utf8');
+        if (!$dashPreEscaped) {
+            $string = (string) preg_replace('/-[\s-]*-/u', '-', $string);
 
-        return $string;
+            // Escape `-` whenever attached to a preceding non-whitespace character (e.g. `#abg-94643|#abg-86685`, `a-b-c`, `|-foo`).
+            $string = (string) preg_replace('/(?<=\S)-/u', '\-', $string);
+
+            if (!$pipePreEscaped) {
+                // Negation is illegal on the right-hand side of `|` in Sphinx and Manticore.
+                $string = (string) preg_replace('/(\|\s+)-/u', '\1\-', $string);
+            }
+
+            // Escape `-` whenever not followed by a term character (e.g. `this - not`, `-|foo`, trailing `-`).
+            $string = (string) preg_replace('/(^|\s)-(?=[\s|])/u', '\1\-', $string);
+            $string = (string) preg_replace('/(^|\s)-\s*$/u', '\1\-', $string);
+        }
+
+        if (!$pipePreEscaped) {
+            $string = (string) preg_replace('/^(\s*(?:\\\\.\s*)*)\|/u', '\1\|', $string);
+            $string = (string) preg_replace('/(?<!\\\\)\|\s*$/u', '\|', $string);
+        }
+
+        return mb_strtolower($string, 'utf8');
     }
 
     /**

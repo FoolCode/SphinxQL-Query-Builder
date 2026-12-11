@@ -816,10 +816,13 @@ class MatchParser
             return false;
         }
 
-        $windowStart = max(0, $pos - 4);
-        $slice = substr($input, $windowStart, $pos - $windowStart);
+        $charStart = $pos - 1;
+        while ($charStart > 0 && (ord($input[$charStart]) & 0xC0) === 0x80) {
+            $charStart--;
+        }
+        $codepoint = substr($input, $charStart, $pos - $charStart);
 
-        return preg_match('/\s$/u', $slice) === 1;
+        return preg_match('/^\s$/u', $codepoint) === 1;
     }
 
     /**

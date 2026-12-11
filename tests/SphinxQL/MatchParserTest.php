@@ -163,8 +163,10 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
         $parser = new MatchParser(MatchParser::DEFAULT);
 
         $this->assertSame('(a b) | (c d)', $parser->compile('(a b) | (c d)'));
-        // Unicode whitespace (NBSP, ideographic space) acts as a valid grouping parenthesis boundary too.
+        // Unicode whitespace (NBSP, ideographic space) acts as a valid grouping parenthesis boundary too,
+        // including immediately after 3-byte/4-byte UTF-8 characters.
         $this->assertSame('cats -(dogs | birds)', $parser->compile("cats\u{00A0}-(dogs | birds)"));
+        $this->assertSame('猫 -(dogs | birds)', $parser->compile("猫\u{00A0}-(dogs | birds)"));
         $this->assertSame('(cats dogs) | birds', $parser->compile("(cats dogs)\u{3000}OR birds"));
         $this->assertSame('hello', $parser->compile('hello :)'));
         $this->assertSame('1\) first 2\) second', $parser->compile('1) first 2) second'));
@@ -446,6 +448,14 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
             "SELECT id FROM rt WHERE MATCH('(@content -spam) (@title \\\\-spoiler)')",
             $negBuilderAndParser->compile()->getCompiled()
         );
+
+        // Positive raw Expression containing invalid UTF-8 still scrubs cleanly when probing sibling context.
+        $badUtf8ExprAnchor = $this->createSphinxQL()
+            ->select(array('id'))
+            ->from(array('rt'))
+            ->match('content', SphinxQL::expr("common\xFF"))
+            ->match('title', '-alpha', MatchParser::DEFAULT);
+        $this->assertStringContainsString('(@title -alpha)', (string) $badUtf8ExprAnchor->compile()->getCompiled());
 
         // Invalid UTF-8 & trailing `\|` in deprecated halfEscapeMatch() / escapeMatch() never produce broken SQL.
         $badUtf8Half = $this->createSphinxQL()

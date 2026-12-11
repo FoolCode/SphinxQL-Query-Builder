@@ -671,10 +671,11 @@ class SphinxQL
      */
     private function rawMatchHasPositiveTerms(string $rawMatch): bool
     {
+        $clean = $this->scrubMatchString($rawMatch);
         $body = (string) preg_replace(
             '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
             '',
-            ltrim($rawMatch)
+            ltrim($clean)
         );
 
         return $body !== '' && $body[0] !== '-' && $body[0] !== '!'

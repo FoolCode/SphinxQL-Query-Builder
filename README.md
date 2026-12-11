@@ -201,6 +201,21 @@ $rows = (new SphinxQL($conn))
     ->getStored();
 ```
 
+### End-user search queries with MatchParser
+
+```php
+<?php
+
+use Foolz\SphinxQL\MatchParser;
+
+$rows = (new SphinxQL($conn))
+    ->select()
+    ->from('rt')
+    ->match(['title', 'content'], 'cats OR "lazy dog" -bored', MatchParser::DEFAULT)
+    ->execute()
+    ->getStored();
+```
+
 ### ORDER BY KNN
 
 ```php

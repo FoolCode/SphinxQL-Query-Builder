@@ -721,6 +721,18 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
         $this->assertSame('this \- not -that | hi \-', $this->createSphinxQL()->halfEscapeMatch('this -- not -that | | hi -'));
         $this->assertSame('stärkergradig | mb', $this->createSphinxQL()->halfEscapeMatch('stärkergradig | mb'));
         $this->assertSame('"unmatched quotes"', $this->createSphinxQL()->halfEscapeMatch('"unmatched quotes'));
+        // Issue #231: mid-token hyphens and hyphens on the right-hand side of `|` cannot act as negation operators.
+        $this->assertSame('#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('#abg-86685'));
+        $this->assertSame('#abg\-94643|#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('#abg-94643|#abg-86685'));
+        $this->assertSame('-#abg\-94643', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643'));
+        $this->assertSame('-#abg\-94643|\-#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643|-#abg-86685'));
+        $this->assertSame('-#abg\-94643 | \-#abg\-86685', $this->createSphinxQL()->halfEscapeMatch('-#abg-94643 | -#abg-86685'));
+        $this->assertSame('a\-b\-c\-d', $this->createSphinxQL()->halfEscapeMatch('a-b-c-d'));
+        $this->assertSame('\|foo', $this->createSphinxQL()->halfEscapeMatch('|foo'));
+        $this->assertSame('\|', $this->createSphinxQL()->halfEscapeMatch('|'));
+        $this->assertSame('foo\\\\\|', $this->createSphinxQL()->halfEscapeMatch('foo\|'));
+        $this->assertNotSame('', $this->createSphinxQL()->halfEscapeMatch("foo\xFF-bar"));
+        $this->assertSame('foo\-bar', $this->createSphinxQL()->halfEscapeMatch("foo\x00-bar"));
     }
 
     /**
@@ -739,6 +751,10 @@ class SphinxQLTest extends \PHPUnit\Framework\TestCase
 
         $sphinxql->setHalfEscapeChars(array('|'));
         $this->assertSame('this maybe that^32 and \| hi', $sphinxql->halfEscapeMatch($match));
+
+        // Putting `\\` after `)` or `@` must not re-escape backslashes introduced by earlier characters.
+        $reordered = $this->createSphinxQL()->setFullEscapeChars(array('@', ')', '\\'));
+        $this->assertSame('foo\\\\\\)\\@secret', $reordered->escapeMatch('foo\)@secret'));
     }
 
     public function testOption()

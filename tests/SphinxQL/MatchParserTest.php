@@ -163,6 +163,9 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
         $parser = new MatchParser(MatchParser::DEFAULT);
 
         $this->assertSame('(a b) | (c d)', $parser->compile('(a b) | (c d)'));
+        // Unicode whitespace (NBSP, ideographic space) acts as a valid grouping parenthesis boundary too.
+        $this->assertSame('cats -(dogs | birds)', $parser->compile("cats\u{00A0}-(dogs | birds)"));
+        $this->assertSame('(cats dogs) | birds', $parser->compile("(cats dogs)\u{3000}OR birds"));
         $this->assertSame('hello', $parser->compile('hello :)'));
         $this->assertSame('1\) first 2\) second', $parser->compile('1) first 2) second'));
         $this->assertSame('foo \(bar', $parser->compile('foo (bar'));
@@ -308,23 +311,18 @@ class MatchParserTest extends \PHPUnit\Framework\TestCase
         $depthCapped = MatchParser::create(MatchParser::DEFAULT)->setMaxNestingDepth(1);
         $this->assertSame('\(a | b\) | c', $depthCapped->compile('((a | b) | c)'));
 
-        foreach (array('setMaxLength', 'setMaxTokens', 'setMaxNestingDepth') as $setter) {
+        $invalidConfigCalls = array(
+            static fn () => MatchParser::create()->setMaxLength(-1),
+            static fn () => MatchParser::create()->setMaxTokens(-1),
+            static fn () => MatchParser::create()->setMaxNestingDepth(-1),
+            static fn () => MatchParser::create()->setOrTokens(array('(')),
+            static fn () => MatchParser::create()->setAndTokens(array(')')),
+            static fn () => MatchParser::create()->setNotPrefixes(array('"')),
+        );
+        foreach ($invalidConfigCalls as $invalidCall) {
             try {
-                MatchParser::create()->{$setter}(-1);
-                $this->fail($setter.'(-1) should throw SphinxQLException');
-            } catch (SphinxQLException $e) {
-                $this->assertNotEmpty($e->getMessage());
-            }
-        }
-
-        foreach (array(
-            array('setOrTokens', '('),
-            array('setAndTokens', ')'),
-            array('setNotPrefixes', '"'),
-        ) as $invalidSymbolCase) {
-            try {
-                MatchParser::create()->{$invalidSymbolCase[0]}(array($invalidSymbolCase[1]));
-                $this->fail($invalidSymbolCase[0].' should reject structural delimiter '.$invalidSymbolCase[1]);
+                $invalidCall();
+                $this->fail('Expected SphinxQLException for invalid MatchParser configuration.');
             } catch (SphinxQLException $e) {
                 $this->assertNotEmpty($e->getMessage());
             }

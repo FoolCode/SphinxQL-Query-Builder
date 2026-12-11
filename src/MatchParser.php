@@ -304,18 +304,9 @@ class MatchParser
      */
     public function setEscapeChars(array $chars): self
     {
-        $compiled = array();
-        foreach ($chars as $char) {
-            if ($char !== '') {
-                $compiled[$char] = '\\'.$char;
-            }
-        }
-        if ($compiled !== array() && !isset($compiled['\\'])) {
-            $compiled['\\'] = '\\\\';
-        }
-        $this->escapeChars = $compiled;
+        $this->escapeChars = array();
 
-        return $this;
+        return $this->addEscapeChars($chars);
     }
 
     /**
@@ -586,7 +577,7 @@ class MatchParser
             $ch = $input[$i];
 
             if ($phrasesEnabled && $ch === '"') {
-                $i = $this->scanPhraseEnd($input, $i, $lastQuotePos);
+                [, $i] = $this->readQuotedSegment($input, $i, $lastQuotePos);
                 continue;
             }
 
@@ -640,8 +631,7 @@ class MatchParser
             return true;
         }
 
-        $prev = $input[$openPos - 1];
-        if ($this->isAsciiWhitespace($prev) || isset($matched[$openPos - 1])) {
+        if ($this->isWhitespaceBefore($input, $openPos) || isset($matched[$openPos - 1])) {
             return true;
         }
 
@@ -655,7 +645,7 @@ class MatchParser
                 if ($openPos >= $pLen && substr_compare($input, $prefix, $openPos - $pLen, $pLen) === 0) {
                     $beforePrefix = $openPos - $pLen;
                     if ($beforePrefix === 0
-                        || $this->isAsciiWhitespace($input[$beforePrefix - 1])
+                        || $this->isWhitespaceBefore($input, $beforePrefix)
                         || isset($matched[$beforePrefix - 1])
                         || $this->endsWithAnyOperatorAt($input, $beforePrefix, $binarySymbols)
                     ) {
@@ -675,13 +665,11 @@ class MatchParser
     private function isValidCloseParenBoundary(string $input, int $closePos, array $matched, array $binarySymbols): bool
     {
         $nextPos = $closePos + 1;
-        $len = strlen($input);
-        if ($nextPos >= $len) {
+        if ($nextPos >= strlen($input)) {
             return true;
         }
 
-        $next = $input[$nextPos];
-        if ($this->isAsciiWhitespace($next) || isset($matched[$nextPos])) {
+        if ($this->isWhitespaceAt($input, $nextPos) || isset($matched[$nextPos])) {
             return true;
         }
 
@@ -693,12 +681,15 @@ class MatchParser
     }
 
     /**
-     * Given the index of an opening '"', returns the byte offset immediately after the phrase closes.
+     * Reads a quoted phrase starting at `$openQuotePos`, returning `[unquotedContent, offsetAfterClose]`.
+     *
+     * @return array{string,int}
      */
-    private function scanPhraseEnd(string $input, int $openQuotePos, int|false $lastQuotePos): int
+    private function readQuotedSegment(string $input, int $openQuotePos, int|false $lastQuotePos): array
     {
         $len = strlen($input);
         $i = $openQuotePos + 1;
+        $rawContent = '';
 
         while ($i < $len) {
             $ch = $input[$i];
@@ -706,23 +697,26 @@ class MatchParser
                 if ($input[$i + 1] === '"') {
                     // Only treat \" as an escaped quote inside the phrase if another closing " exists later.
                     if ($lastQuotePos !== false && $lastQuotePos >= $i + 2) {
+                        $rawContent .= '"';
                         $i += 2;
                         continue;
                     }
                 } else {
+                    $rawContent .= '\\';
                     $i += 2;
                     continue;
                 }
             }
 
             if ($ch === '"') {
-                return $i + 1;
+                return array($rawContent, $i + 1);
             }
 
+            $rawContent .= $ch;
             $i++;
         }
 
-        return $len;
+        return array($rawContent, $len);
     }
 
     /**
@@ -805,6 +799,27 @@ class MatchParser
         }
 
         return ord($input[$pos]) >= 0x80 && preg_match('/\G\s/u', $input, $m, 0, $pos) === 1;
+    }
+
+    private function isWhitespaceBefore(string $input, int $pos): bool
+    {
+        if ($pos <= 0) {
+            return false;
+        }
+
+        $prev = $input[$pos - 1];
+        if ($this->isAsciiWhitespace($prev)) {
+            return true;
+        }
+
+        if (ord($prev) < 0x80) {
+            return false;
+        }
+
+        $windowStart = max(0, $pos - 4);
+        $slice = substr($input, $windowStart, $pos - $windowStart);
+
+        return preg_match('/\s$/u', $slice) === 1;
     }
 
     /**
@@ -1019,90 +1034,16 @@ class MatchParser
         array $binarySymbols,
         int|false $lastQuotePos
     ): ?array {
-        $len = strlen($input);
-        $i = $pos + 1;
-        $rawContent = '';
-
-        while ($i < $len) {
-            $ch = $input[$i];
-            if ($ch === '\\' && $i + 1 < $len && ($input[$i + 1] === '"' || $input[$i + 1] === '\\')) {
-                if ($input[$i + 1] === '"') {
-                    if ($lastQuotePos !== false && $lastQuotePos >= $i + 2) {
-                        $rawContent .= '"';
-                        $i += 2;
-                        continue;
-                    }
-                } else {
-                    $rawContent .= '\\';
-                    $i += 2;
-                    continue;
-                }
-            }
-
-            if ($ch === '"') {
-                $i++;
-                break;
-            }
-
-            $rawContent .= $ch;
-            $i++;
-        }
-
-        $pos = $i;
+        [$rawContent, $pos] = $this->readQuotedSegment($input, $pos, $lastQuotePos);
 
         $hasSearchTerm = preg_match('/[\p{L}\p{N}]/u', $rawContent) === 1;
         $proximity = null;
         $quorum = null;
 
-        if ($hasSearchTerm && $pos < $len) {
-            if ($this->hasFlag(self::PROXIMITY)
-                && $input[$pos] === '~'
-                && preg_match('/\G~(\d+)/u', $input, $m, 0, $pos) === 1
-            ) {
-                $afterMod = $pos + strlen($m[0]);
-                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
-                    $trimmedDigits = ltrim($m[1], '0');
-                    if ($trimmedDigits !== '' && strlen($trimmedDigits) <= 6) {
-                        $dist = (int) $trimmedDigits;
-                        if ($dist >= 1 && $dist <= 100000) {
-                            $proximity = $dist;
-                            $pos = $afterMod;
-                        }
-                    }
-                }
-            } elseif ($this->hasFlag(self::QUORUM)
-                && $input[$pos] === '/'
-                && preg_match('/\G\/(\d+(?:\.\d+)?)/u', $input, $m, 0, $pos) === 1
-            ) {
-                $afterMod = $pos + strlen($m[0]);
-                if ($this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
-                    $rawThreshold = $m[1];
-                    if (strpos($rawThreshold, '.') !== false) {
-                        $parts = explode('.', $rawThreshold, 2);
-                        $intPart = ltrim($parts[0], '0');
-                        if (strlen($intPart) <= 1) {
-                            $floatVal = (float) $rawThreshold;
-                            // Sphinx and Manticore quantize quorum floats below ~0.01 to 0.000000 and reject them.
-                            if ($floatVal >= 0.01 && $floatVal <= 1.0) {
-                                $formatted = rtrim(sprintf('%.4F', $floatVal), '0');
-                                if (substr($formatted, -1) === '.') {
-                                    $formatted .= '0';
-                                }
-                                $quorum = $formatted;
-                                $pos = $afterMod;
-                            }
-                        }
-                    } else {
-                        $trimmedDigits = ltrim($rawThreshold, '0');
-                        if ($trimmedDigits !== '' && strlen($trimmedDigits) <= 3) {
-                            $intVal = (int) $trimmedDigits;
-                            if ($intVal >= 1 && $intVal <= 255) {
-                                $quorum = (string) $intVal;
-                                $pos = $afterMod;
-                            }
-                        }
-                    }
-                }
+        if ($hasSearchTerm && $pos < strlen($input)) {
+            $proximity = $this->tryConsumeProximity($input, $pos, $matchedParens, $binarySymbols);
+            if ($proximity === null) {
+                $quorum = $this->tryConsumeQuorum($input, $pos, $matchedParens, $binarySymbols);
             }
         }
 
@@ -1128,6 +1069,95 @@ class MatchParser
             'proximity' => $proximity,
             'quorum' => $quorum,
         );
+    }
+
+    /**
+     * @param array<int,bool>   $matchedParens
+     * @param array<int,string> $binarySymbols
+     */
+    private function tryConsumeProximity(string $input, int &$pos, array $matchedParens, array $binarySymbols): ?int
+    {
+        if (!$this->hasFlag(self::PROXIMITY)
+            || $input[$pos] !== '~'
+            || preg_match('/\G~(\d+)/u', $input, $m, 0, $pos) !== 1
+        ) {
+            return null;
+        }
+
+        $afterMod = $pos + strlen($m[0]);
+        if (!$this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
+            return null;
+        }
+
+        $trimmedDigits = ltrim($m[1], '0');
+        if ($trimmedDigits === '' || strlen($trimmedDigits) > 6) {
+            return null;
+        }
+
+        $dist = (int) $trimmedDigits;
+        if ($dist < 1 || $dist > 100000) {
+            return null;
+        }
+
+        $pos = $afterMod;
+
+        return $dist;
+    }
+
+    /**
+     * @param array<int,bool>   $matchedParens
+     * @param array<int,string> $binarySymbols
+     */
+    private function tryConsumeQuorum(string $input, int &$pos, array $matchedParens, array $binarySymbols): ?string
+    {
+        if (!$this->hasFlag(self::QUORUM)
+            || $input[$pos] !== '/'
+            || preg_match('/\G\/(\d+(?:\.\d+)?)/u', $input, $m, 0, $pos) !== 1
+        ) {
+            return null;
+        }
+
+        $afterMod = $pos + strlen($m[0]);
+        if (!$this->isModifierEndBoundary($input, $afterMod, $matchedParens, $binarySymbols)) {
+            return null;
+        }
+
+        $rawThreshold = $m[1];
+        if (strpos($rawThreshold, '.') !== false) {
+            $parts = explode('.', $rawThreshold, 2);
+            if (strlen(ltrim($parts[0], '0')) > 1) {
+                return null;
+            }
+
+            $floatVal = (float) $rawThreshold;
+            // Sphinx and Manticore quantize quorum floats below ~0.01 to 0.000000 and reject them.
+            if ($floatVal < 0.01 || $floatVal > 1.0) {
+                return null;
+            }
+
+            $formatted = rtrim(sprintf('%.4F', $floatVal), '0');
+            if (substr($formatted, -1) === '.') {
+                $formatted .= '0';
+            }
+
+            $pos = $afterMod;
+
+            return $formatted;
+        }
+
+        $trimmedDigits = ltrim($rawThreshold, '0');
+        if ($trimmedDigits === '' || strlen($trimmedDigits) > 3) {
+            return null;
+        }
+
+        $intVal = (int) $trimmedDigits;
+        if ($intVal < 1 || $intVal > 255) {
+            return null;
+        }
+
+        $pos = $afterMod;
+
+        return (string) $intVal;
     }
 
     /**

@@ -551,6 +551,7 @@ class SphinxQL
             $matched = array();
             $prepared = array();
             $hasPositiveContext = $this->hasNotTermsOnlyOption();
+            $checkSiblingPositiveContext = !$hasPositiveContext && count($this->match) > 1;
 
             foreach ($this->match as $match) {
                 $pre = '';
@@ -577,49 +578,26 @@ class SphinxQL
 
                 $mode = $match['half'];
                 $parser = null;
+                $parserInput = null;
                 if ($mode instanceof MatchParser) {
                     $parser = $mode;
+                    $parserInput = $this->normalizeMatchParserInput($match['value']);
                 } elseif (is_int($mode)) {
                     $parser = (new MatchParser($mode))->addEscapeChars(array_keys($this->escape_full_chars));
+                    $parserInput = $this->normalizeMatchParserInput($match['value']);
                 }
 
-                if (!$hasPositiveContext) {
+                if ($checkSiblingPositiveContext && !$hasPositiveContext) {
                     if ($isBuilder) {
-                        $builderBody = (string) preg_replace(
-                            '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
-                            '',
-                            ltrim($pre)
-                        );
-                        if ($builderBody !== '' && $builderBody[0] !== '-' && $builderBody[0] !== '!'
-                            && preg_match('/[\p{L}\p{N}]/u', $builderBody) === 1
-                        ) {
-                            $hasPositiveContext = true;
-                        }
+                        $hasPositiveContext = $this->rawMatchHasPositiveTerms($pre);
                     } elseif ($parser !== null) {
-                        $val = $match['value'];
-                        $parserInput = ($val instanceof Expression || $val === null)
-                            ? $val
-                            : (is_scalar($val) ? (string) $val : '');
-                        if ($parser->hasPositiveTerms($parserInput)) {
-                            $hasPositiveContext = true;
-                        }
+                        $hasPositiveContext = $parser->hasPositiveTerms($parserInput);
                     } elseif (!$this->isTermlessMatchValue($match['value'])) {
                         if ($match['value'] instanceof Expression) {
-                            $exprBody = (string) preg_replace(
-                                '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
-                                '',
-                                ltrim($match['value']->value())
-                            );
-                            if ($exprBody !== '' && $exprBody[0] !== '-' && $exprBody[0] !== '!'
-                                && preg_match('/[\p{L}\p{N}]/u', $exprBody) === 1
-                            ) {
-                                $hasPositiveContext = true;
-                            }
+                            $hasPositiveContext = $this->rawMatchHasPositiveTerms($match['value']->value());
                         } elseif ($mode === true) {
                             $trimmedHalf = ltrim($this->scrubMatchString(is_scalar($match['value']) ? (string) $match['value'] : ''));
-                            if ($trimmedHalf !== '' && $trimmedHalf[0] !== '-') {
-                                $hasPositiveContext = true;
-                            }
+                            $hasPositiveContext = $trimmedHalf !== '' && $trimmedHalf[0] !== '-';
                         } else {
                             $hasPositiveContext = true;
                         }
@@ -632,6 +610,7 @@ class SphinxQL
                     'value' => $match['value'],
                     'mode' => $mode,
                     'parser' => $parser,
+                    'parser_input' => $parserInput,
                 );
             }
 
@@ -643,17 +622,12 @@ class SphinxQL
                 $parser = $item['parser'];
 
                 if ($parser !== null) {
-                    $parserInput = ($value instanceof Expression || $value === null)
-                        ? $value
-                        : (is_scalar($value) ? (string) $value : '');
                     $allowNotOnly = $parser->hasFlag(MatchParser::NOT_ONLY) || $hasPositiveContext;
-                    $compiledValue = $parser->compile($parserInput, $allowNotOnly);
-                    if ($compiledValue === '') {
+                    $compiledValue = $parser->compile($item['parser_input'], $allowNotOnly);
+                    if (trim($compiledValue) === '') {
                         if ($fieldLimited) {
                             $pre .= '""';
                         }
-                    } elseif ($fieldLimited && !($value instanceof Expression) && $this->isTermlessMatchValue($compiledValue)) {
-                        $pre .= '"'.$compiledValue.'"';
                     } else {
                         $pre .= $compiledValue;
                     }
@@ -680,6 +654,31 @@ class SphinxQL
         }
 
         return $query;
+    }
+
+    private function normalizeMatchParserInput(mixed $value): string|Expression|null
+    {
+        if ($value instanceof Expression || $value === null) {
+            return $value;
+        }
+
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /**
+     * Checks whether a pre-compiled MatchBuilder or raw Expression contributes a positive search term
+     * after stripping any leading `@field` / `@!(...)` scope directives.
+     */
+    private function rawMatchHasPositiveTerms(string $rawMatch): bool
+    {
+        $body = (string) preg_replace(
+            '/^(?:@!?(?:\*|\([^)]*\)|@[a-zA-Z0-9_]+|[a-zA-Z0-9_]+)(?:\[\d+\])?\s+)+/u',
+            '',
+            ltrim($rawMatch)
+        );
+
+        return $body !== '' && $body[0] !== '-' && $body[0] !== '!'
+            && preg_match('/[\p{L}\p{N}]/u', $body) === 1;
     }
 
     /**
@@ -1365,9 +1364,9 @@ class SphinxQL
      *
      * @return self
      */
-    public function match($column, $value = null, $half = false): self
+    public function match($column, $value = null, bool|int|MatchParser $half = false): self
     {
-        if ($column === '*' || (is_array($column) && in_array('*', $column))) {
+        if ($column === '*' || (is_array($column) && in_array('*', $column, true))) {
             $column = array();
         }
 

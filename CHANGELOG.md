@@ -1,3 +1,10 @@
+#### 4.3.0
+* Added `MatchParser` (`Foolz\SphinxQL\MatchParser`) to tokenize and parse untrusted end-user search box queries into valid Sphinx/Manticore extended `MATCH()` expressions, with bitmask feature flags (`PHRASES`, `OR`, `NEGATION`, `GROUPING`, `PREFIX`, `INFIX`, `WILDCARDS`, `EXACT`, `POSITION`, `MODIFIERS`, `PROXIMITY`, `QUORUM`, `WORD_OPERATORS`, `NOT_ONLY`), presets (`NONE`, `BASIC`, `DEFAULT`, `EXTENDED`), configurable user-facing syntax (`setDefaultOperator()`, custom operator symbols/keywords, case-sensitivity, lowercasing, escape character sets), and linear-time complexity bounds (`setMaxLength()`, `setMaxTokens()`, `setMaxNestingDepth()`)
+* `SphinxQL::match()` now accepts `MatchParser` flags or a `MatchParser` instance as its third argument (alongside `SphinxQL::parseMatch()`), automatically allowing negative-only clauses when anchored by a sibling positive `match()` clause or `OPTION not_terms_only_allowed = 1`
+* Deprecated `SphinxQL::halfEscapeMatch()`, `SphinxQL::setHalfEscapeChars()`, and `$half = true` on `SphinxQL::match()` in favour of `MatchParser`
+* Fixed `halfEscapeMatch()` leaving mid-token hyphens and hyphens following `|` unescaped (e.g. `#abg-94643|#abg-86685`, `-#abg-94643|-#abg-86685`, `a-b-c`), escaping leading/trailing pipes (including after literal backslashes), and scrubbing NUL/invalid UTF-8 bytes across `escapeMatch()` and `halfEscapeMatch()` (closes #231)
+* Switched `escapeMatch()`, `halfEscapeMatch()`, and `MatchParser` character escaping to single-pass `strtr()` so custom escape character ordering cannot re-escape backslashes
+
 #### 4.2.0
 * Added `Facet::distinct($column)` for Manticore's `FACET ... DISTINCT`, which adds a `count(distinct <column>)` column to each facet group (based on #207 by @bbaronSVK)
 * Fixed `match()` on a field with a value that has no letter or digit (e.g. `%%%%`, `----`, `####`, a blank string) failing with a syntax error: such values are now sent as a phrase, `(@title "%%%%")` (closes #210, #131)
